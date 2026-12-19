@@ -104,6 +104,7 @@ function bindEvents() {
     $("test-result").textContent = (r.ok ? "✅ " : "❌ ") + r.message;
   });
   $("set-provider").addEventListener("change", (e) => fillProviderForm(e.target.value));
+  $("btn-logs").addEventListener("click", () => api.openLogs());
 
   $("btn-login").addEventListener("click", login);
   $("btn-login-cancel").addEventListener("click", () => api.cancelLogin());

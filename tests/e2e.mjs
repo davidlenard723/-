@@ -4,7 +4,7 @@ import { _electron as electron } from "playwright";
 import electronPath from "electron";
 import { spawn } from "node:child_process";
 import http from "node:http";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
@@ -88,15 +88,13 @@ async function copyFromOtherApp(text) {
 }
 const base = `http://127.0.0.1:${server.address().port}`;
 
-const app = await electron.launch({
-  args: ["--no-sandbox", "."],
-  env: {
-    ...process.env,
-    ANTHROPIC_BASE_URL: base,
-    ANTHROPIC_API_KEY: "sk-ant-test",
-    AI_SIDEBAR_USER_DATA: mkdtempSync(path.join(os.tmpdir(), "ai-sidebar-")),
-  },
-});
+const mainEnv = {
+  ...process.env,
+  ANTHROPIC_BASE_URL: base,
+  ANTHROPIC_API_KEY: "sk-ant-test",
+  AI_SIDEBAR_USER_DATA: mkdtempSync(path.join(os.tmpdir(), "ai-sidebar-")),
+};
+const app = await electron.launch({ args: ["--no-sandbox", "."], env: mainEnv });
 
 let failed = false;
 try {
@@ -204,6 +202,18 @@ try {
   assert.equal(relay.body.output_config, undefined);
   assert.equal(relay.headers["anthropic-beta"], undefined);
   console.log("✓ Anthropic 兼容的第三方中转可用");
+
+  // 10. 窗口被隐藏后，再次双击图标（启动第二个实例）应该把已有窗口显示出来
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
+  const secondInstance = spawn(electronPath, ["--no-sandbox", "."], { env: mainEnv, stdio: "ignore" });
+  const code = await new Promise((r) => secondInstance.on("exit", r));
+  assert.equal(code, 0, "第二个实例应该直接退出");
+  await page.waitForTimeout(500);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true);
+  const logText = readFileSync(path.join(mainEnv.AI_SIDEBAR_USER_DATA, "logs", "main.log"), "utf8");
+  assert.match(logText, /启动 v/);
+  assert.match(logText, /再次启动：显示已有窗口/);
+  console.log("✓ 再次打开应用会显示已有窗口，并写入日志");
 
   if (process.env.SCREENSHOT) {
     await page.screenshot({ path: process.env.SCREENSHOT });

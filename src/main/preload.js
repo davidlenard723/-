@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld("sidebar", {
 
   hide: () => ipcRenderer.invoke("window:hide"),
   dock: () => ipcRenderer.invoke("window:dock"),
+  openLogs: () => ipcRenderer.invoke("app:open-logs"),
 
   onClipboard: (cb) => on("clipboard:new", cb),
   onWatching: (cb) => on("clipboard:watching", cb),

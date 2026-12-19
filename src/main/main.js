@@ -1,11 +1,12 @@
 // Electron 主进程：创建停靠在屏幕右侧的侧边栏窗口、托盘图标、全局快捷键，
 // 监听剪贴板，并在这里调用 Claude API（API key 不进入界面层）。
-import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell } from "electron";
+import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog } from "electron";
 import path from "node:path";
 import { ClipboardWatcher } from "./clipboard-watcher.js";
 import { getPublicSettings, getActiveProvider, saveSettings, getAccount, setAccount, LANGUAGES } from "./settings-store.js";
 import { startStream, testProvider, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
+import { log, logDir } from "./logger.js";
 import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
 
 const SIDEBAR_WIDTH = 420;
@@ -13,6 +14,20 @@ const TOGGLE_SHORTCUT = "CommandOrControl+Shift+Y";
 
 // 测试时可以指定独立的数据目录
 if (process.env.AI_SIDEBAR_USER_DATA) app.setPath("userData", process.env.AI_SIDEBAR_USER_DATA);
+
+// 任何未处理的错误都写进日志，并提示用户，避免“进程在后台、界面却打不开”
+let errorShown = false;
+function reportFatal(where, err) {
+  log(`[错误] ${where}`, err);
+  if (errorShown || !app.isReady()) return;
+  errorShown = true;
+  dialog.showErrorBox(
+    "AI 侧边栏出错了",
+    `${where}：${err?.message ?? err}\n\n日志文件夹：${logDir()}\n请把其中的 main.log 发给开发者。`,
+  );
+}
+process.on("uncaughtException", (err) => reportFatal("未处理的异常", err));
+process.on("unhandledRejection", (err) => reportFatal("未处理的异步错误", err));
 
 /** @type {BrowserWindow | null} */
 let win = null;
@@ -26,6 +41,7 @@ const assetPath = (name) => path.join(__dirname, "assets", name);
 // ---------- 窗口 ----------
 
 function dockToRight(w) {
+  if (!w || w.isDestroyed()) return;
   const { workArea } = screen.getPrimaryDisplay();
   const width = Math.min(w.getBounds().width || SIDEBAR_WIDTH, workArea.width);
   w.setBounds({
@@ -62,10 +78,29 @@ function createWindow() {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   dockToRight(win);
 
-  win.loadFile(path.join(__dirname, "renderer", "index.html"));
-  win.once("ready-to-show", () => {
-    if (!process.argv.includes("--hidden")) win.show();
+  // 页面准备好就显示窗口。ready-to-show 在个别 Windows 电脑（显卡驱动问题等）上可能不触发，
+  // 所以页面加载完成或 3 秒后也会显示，保证双击图标一定能看到窗口。
+  const startHidden = process.argv.includes("--hidden");
+  let shownOnce = false;
+  const showFirst = (reason) => {
+    if (shownOnce || startHidden || !win || win.isDestroyed()) return;
+    shownOnce = true;
+    log(`显示窗口（${reason}）`, win.getBounds());
+    win.show();
+    win.focus();
+  };
+  win.once("ready-to-show", () => showFirst("ready-to-show"));
+  win.webContents.once("did-finish-load", () => showFirst("did-finish-load"));
+  setTimeout(() => showFirst("超时兜底"), 3000);
+
+  win.webContents.on("did-fail-load", (_e, code, desc, url) => log("[错误] 页面加载失败", { code, desc, url }));
+  win.webContents.on("render-process-gone", (_e, details) => {
+    log("[错误] 界面进程退出", details);
+    if (details.reason !== "clean-exit") win.webContents.reload();
   });
+  win.on("unresponsive", () => log("[警告] 窗口无响应"));
+
+  win.loadFile(path.join(__dirname, "renderer", "index.html")).catch((err) => log("[错误] loadFile", err));
 
   // 点关闭只是隐藏到托盘，真正退出请用托盘菜单
   win.on("close", (e) => {
@@ -83,14 +118,26 @@ function createWindow() {
   win.webContents.on("will-navigate", (e) => e.preventDefault());
 }
 
-function toggleWindow() {
-  if (!win) return;
-  if (win.isVisible() && win.isFocused()) {
-    win.hide();
-  } else {
-    win.show();
-    win.focus();
+/** 显示侧边栏；窗口不存在（比如之前出错被关掉）就重新创建。 */
+function showWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow();
+    return;
   }
+  if (win.isMinimized()) win.restore();
+  // 如果窗口跑到了屏幕外（比如拔掉了外接显示器），拉回右侧
+  const b = win.getBounds();
+  const visibleSomewhere = screen.getAllDisplays().some(({ workArea: a }) =>
+    b.x < a.x + a.width && b.x + b.width > a.x && b.y < a.y + a.height && b.y + b.height > a.y,
+  );
+  if (!visibleSomewhere) dockToRight(win);
+  win.show();
+  win.focus();
+}
+
+function toggleWindow() {
+  if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) win.hide();
+  else showWindow();
 }
 
 function send(channel, payload) {
@@ -110,10 +157,11 @@ function buildTrayMenu() {
     {
       label: "设置",
       click: () => {
-        win.show();
+        showWindow();
         send("ui:open-settings");
       },
     },
+    { label: "打开日志文件夹", click: () => shell.openPath(logDir()) },
     { type: "separator" },
     {
       label: "退出",
@@ -156,7 +204,7 @@ function onClipboardChange(text) {
   if (needsLogin()) return; // 未登录时不显示、不处理复制的内容
   send("clipboard:new", { text, at: Date.now() });
   const { popupOnCopy } = getPublicSettings();
-  if (popupOnCopy && win && !win.isVisible()) win.showInactive(); // 弹出但不抢走当前软件的焦点
+  if (popupOnCopy && win && !win.isDestroyed() && !win.isVisible()) win.showInactive(); // 弹出但不抢走当前软件的焦点
 }
 
 // ---------- Claude ----------
@@ -271,8 +319,7 @@ function registerIpc() {
     try {
       const account = await signInWithGoogle();
       setAccount(account);
-      win?.show();
-      win?.focus();
+      showWindow();
       return { ok: true, account };
     } catch (err) {
       return { ok: false, message: err.message };
@@ -309,33 +356,54 @@ function registerIpc() {
   ipcMain.handle("clipboard:set-watching", (_e, on) => setWatching(Boolean(on)));
 
   ipcMain.handle("window:hide", () => win?.hide());
-  ipcMain.handle("window:dock", () => win && dockToRight(win));
+  ipcMain.handle("window:dock", () => dockToRight(win));
+  ipcMain.handle("app:open-logs", () => shell.openPath(logDir()));
 }
 
 // ---------- 启动 ----------
 
 if (!app.requestSingleInstanceLock()) {
+  log("已有一个 AI 侧边栏在运行，通知它显示窗口后退出");
   app.quit();
 } else {
+  // 再次双击图标时，已经在运行的那个实例负责把窗口显示出来
   app.on("second-instance", () => {
-    win?.show();
-    win?.focus();
+    log("再次启动：显示已有窗口");
+    if (app.isReady()) showWindow();
   });
 
   app.whenReady().then(() => {
+    log(`启动 v${app.getVersion()}`, { platform: process.platform, arch: process.arch, electron: process.versions.electron, packaged: app.isPackaged });
+    // 每一步单独保护：托盘、快捷键这类“锦上添花”的功能失败了，也不能影响窗口显示
+    const step = (name, fn) => {
+      try {
+        fn();
+      } catch (err) {
+        log(`[错误] ${name}`, err);
+      }
+    };
     watcher = new ClipboardWatcher(onClipboardChange);
     registerIpc();
-    createWindow();
-    createTray();
-
-    if (getPublicSettings().watchClipboard) watcher.start();
-
-    if (!globalShortcut.register(TOGGLE_SHORTCUT, toggleWindow)) {
-      console.warn(`快捷键 ${TOGGLE_SHORTCUT} 被其他软件占用，可以用托盘图标打开侧边栏。`);
+    try {
+      createWindow();
+    } catch (err) {
+      log("[错误] 创建窗口失败", err);
+      dialog.showErrorBox("AI 侧边栏无法启动", `创建窗口失败：${err.message}\n\n日志文件夹：${logDir()}`);
+      quitting = true;
+      app.quit();
+      return;
     }
-
-    screen.on("display-metrics-changed", () => win && dockToRight(win));
+    step("创建托盘图标", createTray);
+    step("开始监听剪贴板", () => getPublicSettings().watchClipboard && watcher.start());
+    step("注册快捷键", () => {
+      if (!globalShortcut.register(TOGGLE_SHORTCUT, toggleWindow)) {
+        log(`[警告] 快捷键 ${TOGGLE_SHORTCUT} 被其他软件占用，可以用托盘图标打开侧边栏。`);
+      }
+    });
+    step("监听显示器变化", () => screen.on("display-metrics-changed", () => dockToRight(win)));
   });
+
+  app.on("child-process-gone", (_e, details) => log("[警告] 子进程退出", details));
 
   app.on("before-quit", () => {
     quitting = true;
