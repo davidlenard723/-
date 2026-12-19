@@ -382,7 +382,7 @@ if (!app.requestSingleInstanceLock()) {
         log(`[错误] ${name}`, err);
       }
     };
-    watcher = new ClipboardWatcher(onClipboardChange);
+    watcher = new ClipboardWatcher(onClipboardChange, 500, () => log("剪贴板监听已就绪"));
     registerIpc();
     try {
       createWindow();
