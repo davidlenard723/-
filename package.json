@@ -1,0 +1,70 @@
+{
+  "name": "ai-sidebar",
+  "productName": "AI 侧边栏",
+  "version": "0.1.0",
+  "private": true,
+  "description": "类似 Monica 的全局 AI 侧边栏：任意软件里复制文字即自动显示，一键翻译、总结（基于 Claude）",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "dev": "node build.mjs && electron . --enable-logging",
+    "dist": "node build.mjs && electron-builder",
+    "test": "node build.mjs && node tests/e2e.mjs"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "openai": "^7.79.0",
+    "playwright": "^1.63.0"
+  },
+  "build": {
+    "appId": "com.davidlenard.aisidebar",
+    "productName": "AI 侧边栏",
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "category": "public.app-category.productivity"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "assets/icon.png",
+      "category": "Utility"
+    },
+    "artifactName": "AI-Sidebar-${version}-${os}-${arch}.${ext}"
+  }
+}

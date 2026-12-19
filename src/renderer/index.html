@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://*.googleusercontent.com; connect-src 'none'"
+    />
+    <title>AI 侧边栏</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="titlebar">
+      <div class="brand"><span class="logo">AI</span> 侧边栏</div>
+      <div class="titlebar-actions">
+        <button id="btn-watch" class="icon-btn" title="监听剪贴板（点击暂停/恢复）">📋</button>
+        <button id="btn-pin" class="icon-btn" title="置顶">📌</button>
+        <button id="btn-settings" class="icon-btn" title="设置">⚙️</button>
+        <button id="btn-hide" class="icon-btn" title="隐藏（快捷键见设置）">✕</button>
+      </div>
+    </header>
+
+    <!-- 登录 -->
+    <section id="view-login" class="login hidden">
+      <div class="login-box">
+        <div class="login-logo">AI</div>
+        <h2>欢迎使用 AI 侧边栏</h2>
+        <p class="muted">复制任意软件里的文字，一键翻译、总结。</p>
+        <button id="btn-login" class="google-btn">
+          <span class="g">G</span> 使用 Google 账号登录
+        </button>
+        <p id="login-status" class="muted"></p>
+        <button id="btn-login-cancel" class="link hidden">取消</button>
+      </div>
+    </section>
+
+    <!-- 主界面 -->
+    <main id="view-main" class="hidden">
+      <div id="banner-key" class="banner hidden">
+        还没有填写 API key。<button id="btn-goto-settings" class="link">去设置</button>
+      </div>
+
+      <section class="clip-card">
+        <div class="clip-head">
+          <span id="clip-label">复制任意软件里的文字，会自动出现在这里</span>
+          <span id="watch-state" class="pill">监听中</span>
+        </div>
+        <textarea id="source" placeholder="也可以直接在这里输入或粘贴文字…" rows="5"></textarea>
+        <div class="actions">
+          <button class="primary" data-action="translate">翻译</button>
+          <button class="primary" data-action="summarize">总结</button>
+          <button class="primary" data-action="explain">解释</button>
+          <select id="quick-lang" title="目标语言"></select>
+        </div>
+        <details id="history" class="history">
+          <summary>最近复制（<span id="history-count">0</span>）</summary>
+          <ul id="history-list"></ul>
+        </details>
+      </section>
+
+      <section id="output" class="output">
+        <div id="empty-tip" class="empty-tip">
+          <p>👋 使用方法</p>
+          <ol>
+            <li>在任何软件里选中文字，按 <kbd>Ctrl/Cmd + C</kbd> 复制</li>
+            <li>文字会自动出现在上面，点「翻译」「总结」或「解释」</li>
+            <li>结果出来后，可以在下方继续追问</li>
+          </ol>
+          <p class="muted">设置里可以改成“复制后自动翻译”。</p>
+        </div>
+      </section>
+
+      <footer class="composer">
+        <button id="btn-new" class="icon-btn" title="清空结果">🧹</button>
+        <textarea id="followup" rows="1" placeholder="继续追问…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button id="btn-send" class="primary">发送</button>
+        <button id="btn-stop" class="danger hidden">停止</button>
+      </footer>
+    </main>
+
+    <!-- 设置 -->
+    <section id="view-settings" class="settings hidden">
+      <h2>设置</h2>
+
+      <div id="account-row" class="account hidden">
+        <img id="account-avatar" alt="" referrerpolicy="no-referrer" />
+        <div class="account-info">
+          <div id="account-name"></div>
+          <div id="account-email" class="muted"></div>
+        </div>
+        <button id="btn-logout">退出登录</button>
+      </div>
+
+      <label class="field">
+        <span>API 服务商</span>
+        <select id="set-provider"></select>
+      </label>
+
+      <label id="field-baseurl" class="field">
+        <span>接口地址（Base URL）</span>
+        <input id="set-baseurl" type="text" autocomplete="off" placeholder="https://…" />
+      </label>
+
+      <label class="field">
+        <span>模型</span>
+        <input id="set-model" type="text" autocomplete="off" list="model-options" placeholder="模型名称" />
+        <datalist id="model-options"></datalist>
+      </label>
+
+      <label class="field">
+        <span>API key</span>
+        <input id="set-key" type="password" autocomplete="off" placeholder="粘贴 API key" />
+        <small id="key-hint" class="muted"></small>
+      </label>
+      <div class="row">
+        <button id="btn-test">测试连接</button>
+        <span id="test-result" class="muted"></span>
+      </div>
+
+      <label class="field">
+        <span>翻译/回答使用的语言</span>
+        <select id="set-lang"></select>
+        <small class="muted">如果原文已经是这种语言，翻译时会自动译成英文（目标语言为英文时译成中文）。</small>
+      </label>
+
+      <label class="field">
+        <span>复制后自动操作</span>
+        <select id="set-auto">
+          <option value="none">只显示，不自动处理</option>
+          <option value="translate">自动翻译</option>
+          <option value="summarize">自动总结</option>
+          <option value="explain">自动解释</option>
+        </select>
+        <small class="muted">开启后每次复制都会把内容发给所选的 AI 服务（会产生费用）。复制密码等敏感信息前，建议先暂停监听。</small>
+      </label>
+
+      <label class="check"><input id="set-popup" type="checkbox" /> 复制时自动弹出侧边栏</label>
+      <label class="check"><input id="set-login" type="checkbox" /> 开机自动启动（启动后隐藏在托盘）</label>
+
+      <p class="muted">
+        显示/隐藏侧边栏快捷键：<kbd id="shortcut"></kbd>　版本 <span id="version"></span>
+        <button id="btn-logs" class="link">打开日志文件夹</button>
+      </p>
+
+      <div class="row">
+        <button id="btn-save" class="primary">保存</button>
+        <button id="btn-cancel">返回</button>
+        <span id="save-result" class="muted"></span>
+      </div>
+    </section>
+
+    <script src="app.js"></script>
+  </body>
+</html>
