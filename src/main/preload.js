@@ -1,0 +1,36 @@
+// 预加载脚本：只把界面需要的少数几个功能暴露给页面，页面本身拿不到 Node.js 和 API key。
+const { contextBridge, ipcRenderer } = require("electron");
+
+function on(channel, cb) {
+  const listener = (_e, payload) => cb(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld("sidebar", {
+  getSettings: () => ipcRenderer.invoke("settings:get"),
+  saveSettings: (partial) => ipcRenderer.invoke("settings:save", partial),
+  testConnection: (form) => ipcRenderer.invoke("settings:test", form),
+
+  login: () => ipcRenderer.invoke("auth:login"),
+  cancelLogin: () => ipcRenderer.invoke("auth:cancel"),
+  logout: () => ipcRenderer.invoke("auth:logout"),
+
+  ask: (action, text) => ipcRenderer.invoke("ai:ask", { action, text }),
+  stop: () => ipcRenderer.invoke("ai:stop"),
+  reset: () => ipcRenderer.invoke("ai:reset"),
+
+  copy: (text) => ipcRenderer.invoke("clipboard:write", text),
+  setWatching: (on) => ipcRenderer.invoke("clipboard:set-watching", on),
+
+  hide: () => ipcRenderer.invoke("window:hide"),
+  dock: () => ipcRenderer.invoke("window:dock"),
+
+  onClipboard: (cb) => on("clipboard:new", cb),
+  onWatching: (cb) => on("clipboard:watching", cb),
+  onDelta: (cb) => on("ai:delta", cb),
+  onDone: (cb) => on("ai:done", cb),
+  onError: (cb) => on("ai:error", cb),
+  onNotice: (cb) => on("ai:notice", cb),
+  onOpenSettings: (cb) => on("ui:open-settings", cb),
+});

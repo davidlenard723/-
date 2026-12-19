@@ -1,0 +1,113 @@
+# AI 侧边栏 · 翻译与总结
+
+一个类似 Monica 全局侧边栏的桌面小应用（Windows / macOS）。侧边栏贴在屏幕右侧，**在任何软件里复制文字，内容会自动出现在侧边栏**，不用再手动粘贴，点一下就能翻译、总结或解释，还可以接着追问。
+
+<p>
+  <img src="docs/screenshot-main.png" width="300" alt="主界面">
+  <img src="docs/screenshot-settings.png" width="300" alt="设置">
+  <img src="docs/screenshot-login.png" width="300" alt="登录">
+</p>
+
+## 功能
+
+- **全局复制监听**：微信、Word、PDF 阅读器、浏览器……任何软件里按 `Ctrl/Cmd + C`，侧边栏立刻显示复制的内容；侧边栏隐藏时会自动弹出（不抢焦点，可关闭）。
+- **一键翻译 / 总结 / 解释**：结果流式输出，支持 Markdown 排版，可一键复制结果。
+  - 翻译：原文已经是目标语言时，自动译成英文（目标语言为英文时译成中文）。
+  - 也可以在设置里改成“复制后自动翻译 / 总结 / 解释”。
+- **追问**：结果出来后，在底部输入框继续提问，会带上之前的对话。
+- **多家 API 服务商**：
+  - Claude 官方（默认，模型默认 `claude-opus-5-5`，可选 Sonnet 5.5 / Haiku 5.5）
+  - Anthropic 兼容的第三方中转
+  - OpenAI 兼容的任意服务（自定义接口地址和模型）
+  - DeepSeek、通义千问（预设好接口地址）
+- **Google（Gmail）账号登录**：配置后，打开软件需要先用 Google 账号登录才能使用（不需要自己的服务器）。
+- **最近复制记录**：保留最近 20 条（只在内存里，关闭软件即清空）。
+- **托盘常驻 + 全局快捷键**：`Ctrl + Shift + Y`（Mac 为 `Cmd + Shift + Y`）随时显示/隐藏；可置顶、可暂停监听、可开机自启。
+
+## 安装
+
+### 方式一：下载安装包
+
+仓库的 GitHub Actions 会自动打包：进入仓库 **Actions** 页面 → 打开最新一次“测试与打包”运行记录 → 在 **Artifacts** 里下载 `AI-Sidebar-windows-latest`（`.exe`）或 `AI-Sidebar-macos-latest`（`.dmg`）。
+
+> 安装包没有做代码签名：
+> - Windows 首次运行如果出现“Windows 已保护你的电脑”，点「更多信息」→「仍要运行」。
+> - macOS 首次打开如果提示“无法验证开发者”，在“访达”里右键应用 →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+> - macOS 如果提示“已损坏，无法打开”，在“终端”里运行 `xattr -cr "/Applications/AI 侧边栏.app"` 后再打开。
+> - 苹果芯片（M 系列）的 Mac 下载 `arm64` 版本，Intel 芯片的 Mac 下载 `x64` 版本。
+
+### 方式二：从源码运行
+
+需要先安装 [Node.js](https://nodejs.org/) 22 或更新版本。
+
+```bash
+npm install
+npm start          # 构建并启动
+npm run dist       # 在本机打包安装包（输出到 release/）
+```
+
+## 使用
+
+1. 第一次打开，点右上角 ⚙️ 进入设置：
+   - 选择 **API 服务商**，填入 **API key**（第三方服务还要填接口地址和模型名称）。
+   - 点「测试连接」确认能用，再点「保存」。
+2. 在任意软件里选中文字并复制，侧边栏会显示这段文字，点「翻译」「总结」或「解释」。
+3. 结果下方可以「复制」，底部输入框可以继续追问；🧹 清空结果。
+4. 点 ✕ 或按 `Esc` 隐藏侧边栏（软件仍在托盘里运行），想彻底退出请在托盘图标的菜单里选「退出」。
+
+标题栏按钮：📋 暂停/恢复监听剪贴板，📌 置顶/取消置顶，⚙️ 设置，✕ 隐藏。
+
+### 第三方 API 怎么填
+
+| 服务商 | 接口地址（Base URL） | 模型示例 |
+| --- | --- | --- |
+| Claude 官方 | 不用填 | `claude-opus-5-5` |
+| Anthropic 兼容中转 | 中转商提供的地址，一般**不带** `/v1`，如 `https://example.com` | 中转商支持的 Claude 模型名 |
+| OpenAI 兼容（自定义） | 一般**以 `/v1` 结尾**，如 `https://example.com/v1` | 服务商的模型名 |
+| DeepSeek | 已预设 `https://api.deepseek.com` | `deepseek-chat` |
+| 通义千问 | 已预设 `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+
+模型名称可以直接输入，服务商更新了模型也不用等软件更新。每个服务商的 key 分开保存，切换服务商不会丢失。
+
+## 开启 Google 登录（可选）
+
+不配置时软件打开即可使用；配置后，启动时需要先用 Google 账号登录。整个过程不需要服务器：软件在系统浏览器里打开 Google 登录页，登录完成后 Google 跳回本机，软件只在本机保存邮箱、名字和头像。
+
+1. 打开 [Google Cloud Console](https://console.cloud.google.com/)，新建一个项目（免费）。
+2. 进入「API 和服务 → OAuth 同意屏幕」，用户类型选「外部」，填写应用名称和邮箱后保存。
+   - 测试阶段只有加入“测试用户”列表的 Google 账号能登录；要让所有人都能登录，点「发布应用」。
+3. 进入「API 和服务 → 凭据 → 创建凭据 → OAuth 客户端 ID」，应用类型选 **桌面应用**，创建后下载 JSON。
+4. 把配置交给构建脚本（二选一）：
+   - 本机：把下载的 JSON 改名为 `google-oauth.json` 放到项目根目录（已在 `.gitignore` 里，不会被提交），然后 `npm start` 或 `npm run dist`。
+   - GitHub 自动打包：在仓库「Settings → Secrets and variables → Actions」里添加 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET` 两个 Secret。
+
+> 按 Google 的说明，桌面应用的 client secret 会被打包进软件，不算机密信息；登录使用 PKCE 保护。
+
+## 隐私说明
+
+- 软件**只在你点击按钮（或开启了“复制后自动操作”）时**，才把内容发送给你选择的 AI 服务商；只是复制不会发送任何内容。
+- API key 保存在本机，优先使用系统钥匙串加密（Windows 凭据保护 / macOS 钥匙串），不会上传到任何地方。
+- 复制密码等敏感信息前，可以点 📋 暂停监听；开启“自动操作”时尤其注意。
+
+## 开发
+
+```
+src/main/          Electron 主进程
+  main.js            窗口、托盘、快捷键、IPC、请求调度
+  clipboard-watcher.js  剪贴板监听（每 0.5 秒检查一次）
+  llm.js             调用模型（Anthropic SDK / OpenAI SDK）
+  providers.js       服务商预设
+  prompts.js         翻译/总结/解释的提示词
+  google-auth.js     Google 登录（OAuth 2.0 + PKCE）
+  settings-store.js  本地设置与加密存储
+  preload.js         暴露给界面的安全接口
+src/renderer/      侧边栏界面（HTML/CSS/JS）
+tests/e2e.mjs      端到端测试（用本地假服务器模拟 API，不花钱）
+```
+
+```bash
+npm run build      # 构建到 dist/
+npm test           # 端到端测试（Linux 无桌面环境：xvfb-run -a npm test）
+```
+
+说明：从 Electron 45 起 `clipboard.readText()` / `writeText()` 返回 Promise，监听代码已按异步方式实现。

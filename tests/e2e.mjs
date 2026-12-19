@@ -1,0 +1,291 @@
+// 端到端测试：启动真实的 Electron 应用，用本地假服务器模拟 Claude API（不花钱、不需要真 key）。
+// 运行：npm test（Linux 无桌面环境时用 xvfb-run npm test）
+import { _electron as electron } from "playwright";
+import electronPath from "electron";
+import { spawn } from "node:child_process";
+import http from "node:http";
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+
+const requests = [];
+const tokenRequests = [];
+
+function sse(res, events) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  for (const e of events) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+  res.end();
+}
+
+function fakeReply(text, model) {
+  const chunks = text.match(/.{1,6}/gsu) ?? [];
+  return [
+    {
+      type: "message_start",
+      message: {
+        id: "msg_test", type: "message", role: "assistant", model, content: [],
+        stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 },
+      },
+    },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    ...chunks.map((c) => ({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: c } })),
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } },
+    { type: "message_stop" },
+  ];
+}
+
+const server = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const url = new URL(req.url, "http://x");
+    if (req.method === "POST" && url.pathname === "/v1/messages") {
+      const json = JSON.parse(body);
+      requests.push({ headers: req.headers, body: json });
+      const n = requests.length;
+      const text = n === 1 ? "**你好，世界。**\n\n- 这是一个测试。" : "这是追问的回答。";
+      return sse(res, fakeReply(text, json.model));
+    }
+    if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
+      const json = JSON.parse(body);
+      requests.push({ headers: req.headers, body: json, openai: true });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const piece of ["OpenAI ", "兼容接口的", "回答"]) {
+        res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: json.model, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] })}\n\n`);
+      }
+      res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: json.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      return res.end();
+    }
+    if (req.method === "POST" && url.pathname === "/token") {
+      const form = new URLSearchParams(body);
+      tokenRequests.push(Object.fromEntries(form));
+      const enc = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+      const idToken = [enc({ alg: "RS256" }), enc({ iss: "https://accounts.google.com", aud: "test-client-id", sub: "123", email: "tester@gmail.com", name: "测试用户" }), "sig"].join(".");
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ id_token: idToken, access_token: "x", token_type: "Bearer" }));
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/v1/models/")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ id: url.pathname.split("/").pop(), type: "model", display_name: "x", created_at: "2026-01-01T00:00:00Z" }));
+    }
+    res.writeHead(404).end();
+  });
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+
+// 模拟“在另一个软件里复制”：启动一个独立的小程序把文字写进系统剪贴板
+const writers = [];
+async function copyFromOtherApp(text) {
+  const w = spawn(electronPath, ["--no-sandbox", "tests/clip-writer", text], { stdio: ["ignore", "pipe", "ignore"] });
+  writers.push(w);
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("clip-writer 超时")), 10000);
+    w.stdout.on("data", (d) => String(d).includes("copied") && (clearTimeout(t), resolve()));
+  });
+}
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const app = await electron.launch({
+  args: ["--no-sandbox", "."],
+  env: {
+    ...process.env,
+    ANTHROPIC_BASE_URL: base,
+    ANTHROPIC_API_KEY: "sk-ant-test",
+    AI_SIDEBAR_USER_DATA: mkdtempSync(path.join(os.tmpdir(), "ai-sidebar-")),
+  },
+});
+
+let failed = false;
+try {
+  const page = await app.firstWindow();
+  await page.waitForSelector("#source");
+
+  // 1. 在“别的软件”里复制 → 侧边栏自动显示
+  const copied = "Hello, world. This is a test.";
+  await copyFromOtherApp(copied);
+  await page.waitForFunction((t) => document.querySelector("#source").value === t, copied, { timeout: 5000 });
+  assert.equal(await page.textContent("#history-count"), "1");
+  console.log("✓ 复制的文字自动出现在侧边栏");
+
+  // 2. 点“翻译” → 流式显示结果
+  await page.click('[data-action="translate"]');
+  await page.waitForSelector(".msg.assistant:not(.streaming) .meta", { timeout: 10000 });
+  const answer = await page.textContent(".msg.assistant .body");
+  assert.match(answer, /你好，世界。/);
+  assert.equal(await page.locator(".msg.assistant .body strong").count(), 1, "Markdown 加粗应被渲染");
+  const first = requests[0];
+  assert.equal(first.body.model, "claude-opus-5-5");
+  assert.equal(first.body.fallbacks, "default");
+  assert.equal(first.body.output_config.effort, "low");
+  assert.equal(first.body.stream, true);
+  assert.match(first.headers["anthropic-beta"], /server-side-fallback-2026-07-01/);
+  assert.match(first.body.messages[0].content, /翻译成简体中文/);
+  assert.match(first.body.messages[0].content, /Hello, world/);
+  console.log("✓ 翻译请求参数正确，结果流式渲染");
+
+  // 3. 追问：带上完整历史
+  await page.fill("#followup", "再简短一点");
+  await page.press("#followup", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 2, null, { timeout: 10000 });
+  const second = requests[1];
+  assert.equal(second.body.messages.length, 3);
+  assert.equal(second.body.messages[1].role, "assistant");
+  assert.equal(second.body.messages[2].content, "再简短一点");
+  assert.equal(second.body.output_config.effort, "medium");
+  console.log("✓ 追问带上了之前的对话");
+
+  // 4. 点“复制结果”不应该被当成一次新的复制
+  await page.locator(".msg.assistant .meta button").first().click();
+  await page.waitForTimeout(1200);
+  const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
+  assert.match(clip, /你好，世界/);
+  assert.equal(await page.textContent("#history-count"), "1");
+  console.log("✓ 复制结果到剪贴板，且不会重复显示");
+
+  // 5. 暂停监听后复制不再显示
+  await page.click("#btn-watch");
+  await page.waitForFunction(() => document.querySelector("#watch-state").textContent === "已暂停");
+  await copyFromOtherApp("secret password");
+  await page.waitForTimeout(1200);
+  assert.notEqual(await page.inputValue("#source"), "secret password");
+  await page.click("#btn-watch");
+  console.log("✓ 暂停监听有效");
+
+  // 6. 设置页可以打开、保存
+  await page.click("#btn-settings");
+  await page.selectOption("#set-auto", "translate");
+  await page.click("#btn-test");
+  await page.waitForFunction(() => document.querySelector("#test-result").textContent.includes("连接成功"));
+  await page.click("#btn-save");
+  await page.waitForSelector("#view-main:not(.hidden)");
+  console.log("✓ 设置页保存、测试连接正常");
+
+  // 7. 开启“自动翻译”后，复制即自动请求
+  await copyFromOtherApp("Auto translate me");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 3, null, { timeout: 10000 });
+  assert.match(requests[2].body.messages[0].content, /Auto translate me/);
+  assert.equal(requests[2].body.messages.length, 1, "新任务应开启新对话");
+  console.log("✓ 复制后自动翻译");
+
+  // 8. 切换到 OpenAI 兼容的第三方服务
+  await page.click("#btn-settings");
+  await page.selectOption("#set-provider", "openai-compatible");
+  await page.fill("#set-baseurl", `${base}/v1/`);
+  await page.fill("#set-model", "test-model");
+  await page.fill("#set-key", "sk-third-party");
+  await page.click("#btn-save");
+  await page.waitForSelector("#view-main:not(.hidden)");
+  await copyFromOtherApp("Use the third party API");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 4, null, { timeout: 10000 });
+  const oa = requests[3];
+  assert.ok(oa.openai, "应调用 OpenAI 兼容接口");
+  assert.equal(oa.headers.authorization, "Bearer sk-third-party");
+  assert.equal(oa.body.model, "test-model");
+  assert.equal(oa.body.messages[0].role, "system");
+  assert.match(oa.body.messages[1].content, /Use the third party API/);
+  assert.match(await page.locator(".msg.assistant .body").last().textContent(), /OpenAI 兼容接口的回答/);
+  console.log("✓ OpenAI 兼容的第三方 API 可用");
+
+  // 9. Anthropic 兼容的第三方中转：不发送官方专有参数
+  await page.click("#btn-settings");
+  await page.selectOption("#set-provider", "anthropic-compatible");
+  await page.fill("#set-baseurl", base);
+  await page.fill("#set-key", "sk-relay");
+  await page.click("#btn-save");
+  await page.waitForSelector("#view-main:not(.hidden)");
+  await copyFromOtherApp("Use the relay");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
+  const relay = requests[4];
+  assert.equal(relay.headers["x-api-key"], "sk-relay");
+  assert.equal(relay.body.fallbacks, undefined);
+  assert.equal(relay.body.output_config, undefined);
+  assert.equal(relay.headers["anthropic-beta"], undefined);
+  console.log("✓ Anthropic 兼容的第三方中转可用");
+
+  if (process.env.SCREENSHOT) {
+    await page.screenshot({ path: process.env.SCREENSHOT });
+    console.log("截图已保存：", process.env.SCREENSHOT);
+  }
+} catch (err) {
+  failed = true;
+  console.error("❌ 测试失败：", err);
+  const page = app.windows()[0];
+  if (page) console.error("界面内容：", await page.innerText("#output").catch(() => ""));
+  console.error("收到的请求数：", requests.length);
+} finally {
+  await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+}
+// ---------- Google 登录 ----------
+if (!failed) {
+  const app2 = await electron.launch({
+    args: ["--no-sandbox", "."],
+    env: {
+      ...process.env,
+      ANTHROPIC_BASE_URL: base,
+      ANTHROPIC_API_KEY: "sk-ant-test",
+      AI_SIDEBAR_USER_DATA: mkdtempSync(path.join(os.tmpdir(), "ai-sidebar-")),
+      AI_SIDEBAR_GOOGLE_CLIENT_ID: "test-client-id",
+      AI_SIDEBAR_GOOGLE_CLIENT_SECRET: "test-secret",
+      AI_SIDEBAR_GOOGLE_AUTH_URL: `${base}/auth`,
+      AI_SIDEBAR_GOOGLE_TOKEN_URL: `${base}/token`,
+    },
+  });
+  try {
+    const page = await app2.firstWindow();
+    await page.waitForSelector("#view-login:not(.hidden)");
+    assert.ok(await page.locator("#view-main").isHidden());
+    console.log("✓ 配置了 Google 登录时，启动先显示登录页");
+
+    // 未登录时复制的内容不会显示
+    await copyFromOtherApp("before login");
+    await page.waitForTimeout(1200);
+    assert.equal(await page.textContent("#history-count"), "0");
+
+    // 拦截“打开浏览器”，模拟用户在浏览器里登录完成后 Google 跳回本机
+    await app2.evaluate(({ shell }) => {
+      shell.openExternal = async (u) => {
+        globalThis.__openedUrl = u;
+      };
+    });
+    await page.click("#btn-login");
+    let opened;
+    for (let i = 0; i < 50 && !opened; i++) {
+      opened = await app2.evaluate(() => globalThis.__openedUrl);
+      if (!opened) await new Promise((r) => setTimeout(r, 100));
+    }
+    const auth = new URL(opened);
+    assert.equal(auth.searchParams.get("client_id"), "test-client-id");
+    assert.equal(auth.searchParams.get("code_challenge_method"), "S256");
+    assert.match(auth.searchParams.get("scope"), /email/);
+    const redirect = new URL(auth.searchParams.get("redirect_uri"));
+    redirect.searchParams.set("code", "auth-code");
+    redirect.searchParams.set("state", auth.searchParams.get("state"));
+    const cb = await fetch(redirect);
+    assert.match(await cb.text(), /登录成功/);
+
+    await page.waitForSelector("#view-main:not(.hidden)", { timeout: 5000 });
+    assert.equal(tokenRequests[0].code, "auth-code");
+    assert.equal(tokenRequests[0].client_secret, "test-secret");
+    assert.ok(tokenRequests[0].code_verifier);
+    await page.click("#btn-settings");
+    assert.equal(await page.textContent("#account-email"), "tester@gmail.com");
+    console.log("✓ Google 登录流程正常，设置页显示账号");
+
+    await page.click("#btn-logout");
+    await page.waitForSelector("#view-login:not(.hidden)");
+    console.log("✓ 退出登录后回到登录页");
+    if (process.env.SCREENSHOT_LOGIN) await page.screenshot({ path: process.env.SCREENSHOT_LOGIN });
+  } catch (err) {
+    failed = true;
+    console.error("❌ 登录测试失败：", err);
+  } finally {
+    await app2.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  }
+}
+server.close();
+for (const w of writers) w.kill();
+if (!failed) console.log("\n全部测试通过 ✅");
+process.exit(failed ? 1 : 0);
