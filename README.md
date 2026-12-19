@@ -28,7 +28,9 @@
 
 ### 方式一：下载安装包
 
-仓库的 GitHub Actions 会自动打包：进入仓库 **Actions** 页面 → 打开最新一次“测试与打包”运行记录 → 在 **Artifacts** 里下载 `AI-Sidebar-windows-latest`（`.exe`）或 `AI-Sidebar-macos-latest`（`.dmg`）。
+仓库的 GitHub Actions 会自动打包：进入仓库 **Actions** 页面 → 打开最新一次“测试与打包”运行记录 → 在 **Artifacts** 里下载 `AI-Sidebar-windows`（`.exe`，下载后先解压 zip）。
+
+macOS 安装包不会自动打包：在 **Actions → 测试与打包 → Run workflow** 手动运行一次，完成后下载 `AI-Sidebar-macos`（`.dmg`）。
 
 > 安装包没有做代码签名：
 > - Windows 首次运行如果出现“Windows 已保护你的电脑”，点「更多信息」→「仍要运行」。
