@@ -4,7 +4,7 @@ import { _electron as electron } from "playwright";
 import electronPath from "electron";
 import { spawn } from "node:child_process";
 import http from "node:http";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
@@ -235,6 +235,34 @@ try {
     await page.screenshot({ path: process.env.SCREENSHOT });
     console.log("截图已保存：", process.env.SCREENSHOT);
   }
+
+  // 11. 占着位置的实例没有响应（心跳过期，或是没有心跳的旧版本）时，再次打开应由新程序接管并显示窗口。
+  // （Linux 上 Chromium 自己会处理卡死的锁持有者，所以这里用过期的心跳文件模拟 Windows 上的情况）
+  const logPath = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "logs", "main.log");
+  const instFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "instance.json");
+  const shownBefore = readFileSync(logPath, "utf8").split("显示窗口（").length;
+  writeFileSync(instFile, JSON.stringify({ pid: 999999, ts: Date.now() - 60000 }));
+  const takeover = spawn(electronPath, ["--no-sandbox", "."], { env: mainEnv, stdio: "ignore" });
+  await waitForLog(mainEnv.AI_SIDEBAR_USER_DATA, /由本次启动接管/);
+  for (let i = 0; i < 100 && readFileSync(logPath, "utf8").split("显示窗口（").length === shownBefore; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(readFileSync(logPath, "utf8").split("显示窗口（").length > shownBefore, "接管的实例应该显示窗口");
+  const hb = JSON.parse(readFileSync(instFile, "utf8"));
+  assert.equal(hb.pid, takeover.pid, "接管的实例应该在写心跳");
+  assert.equal(takeover.exitCode, null, "接管的实例应该保持运行");
+  console.log("✓ 后台实例卡住时，再次打开会由新程序接管并显示窗口");
+
+  // 12. 之后再双击：交给接管的实例显示窗口（不依赖卡住的那个）
+  const before = readFileSync(logPath, "utf8").split("收到显示窗口的请求").length;
+  const third = spawn(electronPath, ["--no-sandbox", "."], { env: mainEnv, stdio: "ignore" });
+  assert.equal(await new Promise((r) => third.on("exit", r)), 0);
+  for (let i = 0; i < 50 && readFileSync(logPath, "utf8").split("收到显示窗口的请求").length === before; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(readFileSync(logPath, "utf8").split("收到显示窗口的请求").length > before, "接管的实例应该收到显示请求");
+  console.log("✓ 接管后再次打开，由接管的实例显示窗口");
+  takeover.kill("SIGKILL");
 } catch (err) {
   failed = true;
   console.error("❌ 测试失败：", err);

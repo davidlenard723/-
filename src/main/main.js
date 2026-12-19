@@ -7,6 +7,7 @@ import { getPublicSettings, getActiveProvider, saveSettings, getAccount, setAcco
 import { startStream, testProvider, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
+import { startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
 
 const SIDEBAR_WIDTH = 420;
@@ -362,10 +363,17 @@ function registerIpc() {
 
 // ---------- 启动 ----------
 
-if (!app.requestSingleInstanceLock()) {
-  log("已有一个 AI 侧边栏在运行，通知它显示窗口后退出");
-  app.quit();
+// 只运行一个实例。拿不到锁时：已有实例健康就交给它显示窗口；没响应就由本次启动接管（见 instance-guard.js）
+const gotLock = app.requestSingleInstanceLock();
+if (gotLock || handleExistingInstance() === "takeover") {
+  startApp();
 } else {
+  app.exit(0);
+}
+
+function startApp() {
+  startHeartbeat(() => app.isReady() && showWindow());
+
   // 再次双击图标时，已经在运行的那个实例负责把窗口显示出来
   app.on("second-instance", () => {
     log("再次启动：显示已有窗口");
