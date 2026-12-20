@@ -13,8 +13,9 @@ import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS 
 const SIDEBAR_WIDTH = 420;
 const TOGGLE_SHORTCUT = "CommandOrControl+Shift+Y";
 
-// 测试时可以指定独立的数据目录
-if (process.env.AI_SIDEBAR_USER_DATA) app.setPath("userData", process.env.AI_SIDEBAR_USER_DATA);
+// 数据目录用纯英文名（默认会用中文的产品名）。Windows 上路径里有中文时，Electron/Chromium 的部分组件会在启动阶段崩溃。
+// 测试时可以指定独立的数据目录。
+app.setPath("userData", process.env.AI_SIDEBAR_USER_DATA || path.join(app.getPath("appData"), "ai-sidebar"));
 
 // 任何未处理的错误都写进日志，并提示用户，避免“进程在后台、界面却打不开”
 let errorShown = false;

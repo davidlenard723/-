@@ -12,12 +12,15 @@ try { W ("智能应用控制状态(0关 1开 2评估): " + (Get-ItemProperty 'HK
 try { W ("杀毒软件: " + ((Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop).displayName -join ', ')) } catch { }
 
 W "`n--- 安装位置 ---"
-$candidates = @("$env:LOCALAPPDATA\Programs\AI 侧边栏", "$env:LOCALAPPDATA\Programs\ai-sidebar", "$env:ProgramFiles\AI 侧边栏", "${env:ProgramFiles(x86)}\AI 侧边栏")
+$candidates = @("$env:LOCALAPPDATA\Programs\ai-sidebar", "$env:LOCALAPPDATA\Programs\AI 侧边栏", "$env:ProgramFiles\ai-sidebar", "$env:ProgramFiles\AI 侧边栏")
+# 安装时自己选过目录的，从卸载信息里找
+Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+  Where-Object { $_.DisplayName -like '*侧边栏*' } | ForEach-Object { if ($_.InstallLocation) { $candidates += $_.InstallLocation.Trim('"') } }
 $exe = $null
 foreach ($d in $candidates) {
   if (Test-Path -LiteralPath $d) {
     W "找到目录: $d"
-    $e = Get-ChildItem -LiteralPath $d -Filter *.exe | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1
+    $e = Get-ChildItem -LiteralPath $d -Filter *.exe | Where-Object { $_.Name -notlike 'Uninstall*' -and $_.Name -notlike 'elevate*' } | Select-Object -First 1
     if ($e) { $exe = $e.FullName; W "程序: $exe  版本: $($e.VersionInfo.ProductVersion)  修改时间: $($e.LastWriteTime)" }
   }
 }
@@ -30,7 +33,7 @@ Get-ChildItem -Path ([Environment]::GetFolderPath('Desktop')), "$env:PUBLIC\Desk
 
 function Dump-Processes($title) {
   W "`n--- $title ---"
-  $ps = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*侧边栏*' -or $_.Name -like '*侧边栏*' }
+  $ps = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*侧边栏*' -or $_.ExecutablePath -like '*ai-sidebar*' }
   if (-not $ps) { W "（没有 AI 侧边栏进程）"; return }
   foreach ($p in $ps) {
     $gp = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
@@ -40,7 +43,8 @@ function Dump-Processes($title) {
 }
 Dump-Processes "当前进程"
 
-$data = "$env:APPDATA\AI 侧边栏"
+$data = "$env:APPDATA\ai-sidebar"
+if (-not (Test-Path -LiteralPath $data)) { $data = "$env:APPDATA\AI 侧边栏" }
 W "`n--- 应用数据目录 $data ---"
 if (Test-Path -LiteralPath $data) {
   W (Get-ChildItem -LiteralPath $data -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 400)
@@ -51,7 +55,7 @@ if (Test-Path -LiteralPath "$data\logs\main.log") { W (Get-Content -LiteralPath 
 
 if ($exe -and (Test-Path -LiteralPath $exe)) {
   W "`n--- 结束现有进程 ---"
-  Get-Process | Where-Object { $_.Path -like '*侧边栏*' } | ForEach-Object {
+  Get-Process | Where-Object { $_.Path -like '*侧边栏*' -or $_.Path -like '*ai-sidebar*' } | ForEach-Object {
     try { Stop-Process -Id $_.Id -Force -ErrorAction Stop; W "已结束 $($_.Id)" } catch { W "结束 $($_.Id) 失败: $($_.Exception.Message)" }
   }
   Start-Sleep 2
@@ -76,7 +80,7 @@ W "`n--- 崩溃记录 ---"
 W (Get-ChildItem -LiteralPath "$data\Crashpad" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 400)
 try {
   W (Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddHours(-6)} -MaxEvents 500 -ErrorAction Stop |
-     Where-Object { $_.Message -match '侧边栏' -or ($_.ProviderName -in @('Application Error','Application Hang','Windows Error Reporting') -and $_.Message -match 'AI ') } |
+     Where-Object { $_.Message -match '侧边栏|ai-sidebar' } |
      Select-Object -First 15 TimeCreated, ProviderName, Id, Message | Format-List | Out-String -Width 400)
 } catch { W "读取事件日志失败: $_" }
 
