@@ -283,6 +283,30 @@ try {
     zombie.kill("SIGKILL");
     console.log(`✓ 已有实例${name}时，新启动会接管并显示窗口`);
   }
+
+  // 15/16. 启动守护：正常模式在初始化前崩溃时，自动换安全模式打开；再次双击交给已打开的窗口
+  {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "aisb-launcher-"));
+    const env = { ...mainEnv, AI_SIDEBAR_USER_DATA: dir, AI_SIDEBAR_SUPERVISOR: "1", AI_SIDEBAR_TEST_CRASH_BELOW_LEVEL: "1" };
+    const launcher = spawn(electronPath, ["--no-sandbox", "."], { env, stdio: "ignore" });
+    assert.equal(await new Promise((r) => launcher.on("exit", r)), 0, "启动器应该在侧边栏打开后退出");
+    const text = readFileSync(path.join(dir, "logs", "main.log"), "utf8");
+    assert.match(text, /模拟启动崩溃（第 0 档）/);
+    assert.match(text, /「正常模式」没有成功（exited），换下一档再试/);
+    assert.match(text, /已用「安全模式 1/);
+    assert.equal(JSON.parse(readFileSync(path.join(dir, "safe-mode.json"), "utf8")).level, 1, "应该记住成功的那一档");
+    const childPid = JSON.parse(readFileSync(path.join(dir, "instance.json"), "utf8")).pid;
+    process.kill(childPid, 0); // 侧边栏进程还在运行
+    console.log("✓ 正常模式启动崩溃时，自动换安全模式打开，并记住这一档");
+
+    const again = spawn(electronPath, ["--no-sandbox", "."], { env, stdio: "ignore" });
+    assert.equal(await new Promise((r) => again.on("exit", r)), 0);
+    const text2 = readFileSync(path.join(dir, "logs", "main.log"), "utf8");
+    assert.match(text2, /从「安全模式 1/);
+    assert.match(text2, /已交给正在运行的侧边栏显示窗口/);
+    process.kill(childPid, "SIGKILL");
+    console.log("✓ 再次双击直接用记住的安全模式，并交给已打开的侧边栏");
+  }
 } catch (err) {
   failed = true;
   console.error("❌ 测试失败：", err);

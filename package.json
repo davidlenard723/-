@@ -43,8 +43,12 @@
       "executableName": "ai-sidebar"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": "always",
+      "shortcutName": "AI 侧边栏"
     },
     "mac": {
       "target": [

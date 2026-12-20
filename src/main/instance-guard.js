@@ -88,12 +88,13 @@ function sleep(ms) {
 /** 尽量结束卡住的实例。结束不了（比如 Windows 提示拒绝访问）也没关系，后面照样接管。 */
 function tryKillStale(hb) {
   try {
+    if (!isAlive(hb?.pid) || hb.pid === process.ppid) return;
     if (process.platform === "win32") {
-      const exeName = path.basename(process.execPath);
-      execFile("taskkill", ["/F", "/T", "/FI", `PID ne ${process.pid}`, "/IM", exeName], { windowsHide: true }, (err) =>
-        log(err ? `结束残留进程未完全成功（可忽略）：${err.message.split("\n")[0]}` : "已结束残留进程"),
+      // 只结束卡住的那个进程和它的子进程（按进程号），不按程序名一网打尽，免得误伤自己刚启动的子进程
+      execFile("taskkill", ["/F", "/T", "/PID", String(hb.pid)], { windowsHide: true }, (err) =>
+        log(err ? `结束残留进程 ${hb.pid} 未成功（可忽略）：${err.message.split("\n")[0]}` : `已结束残留进程 ${hb.pid}`),
       );
-    } else if (isAlive(hb?.pid)) {
+    } else {
       process.kill(hb.pid, "SIGKILL");
       log(`已结束残留进程 ${hb.pid}`);
     }
