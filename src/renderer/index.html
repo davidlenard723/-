@@ -10,13 +10,33 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
+    <!-- 图标（线条风格，随文字颜色变化） -->
+    <svg class="sprite" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="i-translate" viewBox="0 0 24 24"><path d="M4 5h8M8 3v2M10 5c-1 4-3.5 7-6 8.5M6 9c1.2 2 3 3.6 5 4.5"/><path d="m13 21 4-9 4 9M14.5 18h5"/></symbol>
+      <symbol id="i-summary" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m16 16 2 2 4-4"/></symbol>
+      <symbol id="i-explain" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+      <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    </svg>
+
     <header class="titlebar">
       <div class="brand"><span class="logo">AI</span> 侧边栏</div>
       <div class="titlebar-actions">
-        <button id="btn-watch" class="icon-btn" title="监听剪贴板（点击暂停/恢复）">📋</button>
-        <button id="btn-pin" class="icon-btn" title="置顶">📌</button>
-        <button id="btn-settings" class="icon-btn" title="设置">⚙️</button>
-        <button id="btn-hide" class="icon-btn" title="隐藏（快捷键见设置）">✕</button>
+        <button id="btn-watch" class="icon-btn" title="监听剪贴板（点击暂停/恢复）"><svg><use href="#i-clip"/></svg></button>
+        <button id="btn-pin" class="icon-btn" title="置顶"><svg><use href="#i-pin"/></svg></button>
+        <button id="btn-settings" class="icon-btn" title="设置"><svg><use href="#i-gear"/></svg></button>
+        <button id="btn-hide" class="icon-btn" title="隐藏"><svg><use href="#i-x"/></svg></button>
       </div>
     </header>
 
@@ -26,123 +46,166 @@
         <div class="login-logo">AI</div>
         <h2>欢迎使用 AI 侧边栏</h2>
         <p class="muted">复制任意软件里的文字，一键翻译、总结。</p>
-        <button id="btn-login" class="google-btn">
-          <span class="g">G</span> 使用 Google 账号登录
-        </button>
+        <button id="btn-login" class="google-btn"><span class="g">G</span> 使用 Google 账号登录</button>
         <p id="login-status" class="muted"></p>
         <button id="btn-login-cancel" class="link hidden">取消</button>
       </div>
     </section>
 
-    <!-- 主界面 -->
+    <!-- 主界面：对话 -->
     <main id="view-main" class="hidden">
       <div id="banner-key" class="banner hidden">
         还没有填写 API key。<button id="btn-goto-settings" class="link">去设置</button>
       </div>
 
-      <section class="clip-card">
+      <section id="output" class="chat">
+        <div id="empty-tip" class="welcome">
+          <div class="welcome-logo">AI</div>
+          <h3>复制即可翻译、总结</h3>
+          <p class="muted">在任何软件里选中文字按 <kbd>Ctrl + C</kbd>，内容会自动出现在下方，点「翻译」「总结」或「解释」即可。也可以直接在输入框里提问。</p>
+          <ul id="welcome-shortcuts" class="welcome-shortcuts"></ul>
+        </div>
+      </section>
+
+      <!-- 最新复制的内容 -->
+      <section id="clip-card" class="clip-card">
         <div class="clip-head">
           <span id="clip-label">复制任意软件里的文字，会自动出现在这里</span>
           <span id="watch-state" class="pill">监听中</span>
+          <button id="btn-clip-clear" class="icon-btn small" title="清空"><svg><use href="#i-x"/></svg></button>
         </div>
-        <textarea id="source" placeholder="也可以直接在这里输入或粘贴文字…" rows="5"></textarea>
-        <div class="actions">
-          <button class="primary" data-action="translate">翻译</button>
-          <button class="primary" data-action="summarize">总结</button>
-          <button class="primary" data-action="explain">解释</button>
-          <select id="quick-lang" title="目标语言"></select>
-        </div>
-        <details id="history" class="history">
-          <summary>最近复制（<span id="history-count">0</span>）</summary>
-          <ul id="history-list"></ul>
-        </details>
+        <textarea id="source" placeholder="复制的文字会出现在这里，也可以直接输入或粘贴…" rows="3"></textarea>
       </section>
 
-      <section id="output" class="output">
-        <div id="empty-tip" class="empty-tip">
-          <p>👋 使用方法</p>
-          <ol>
-            <li>在任何软件里选中文字，按 <kbd>Ctrl/Cmd + C</kbd> 复制</li>
-            <li>文字会自动出现在上面，点「翻译」「总结」或「解释」</li>
-            <li>结果出来后，可以在下方继续追问</li>
-          </ol>
-          <p class="muted">设置里可以改成“复制后自动翻译”。</p>
+      <div class="chips">
+        <button class="chip" data-action="translate"><svg><use href="#i-translate"/></svg>翻译</button>
+        <button class="chip" data-action="summarize"><svg><use href="#i-summary"/></svg>总结</button>
+        <button class="chip" data-action="explain"><svg><use href="#i-explain"/></svg>解释</button>
+        <label class="chip select-chip" title="翻译/回答使用的语言">
+          <svg><use href="#i-globe"/></svg><select id="quick-lang"></select>
+        </label>
+      </div>
+
+      <div class="toolbar">
+        <button id="btn-new" class="icon-btn" title="新对话（清空结果）"><svg><use href="#i-plus"/></svg></button>
+        <div class="history-wrap">
+          <button id="btn-history" class="icon-btn" title="最近复制"><svg><use href="#i-clock"/></svg><span id="history-count" class="badge hidden">0</span></button>
+          <div id="history" class="popover hidden">
+            <div class="popover-title">最近复制（点击填入）</div>
+            <ul id="history-list"></ul>
+            <p id="history-empty" class="muted">还没有复制过内容</p>
+          </div>
         </div>
-      </section>
+        <span class="spacer"></span>
+        <span id="toolbar-hint" class="muted"></span>
+      </div>
 
       <footer class="composer">
-        <button id="btn-new" class="icon-btn" title="清空结果">🧹</button>
-        <textarea id="followup" rows="1" placeholder="继续追问…（Enter 发送，Shift+Enter 换行）"></textarea>
-        <button id="btn-send" class="primary">发送</button>
-        <button id="btn-stop" class="danger hidden">停止</button>
+        <textarea id="followup" rows="2" placeholder="输入问题…"></textarea>
+        <div class="composer-bar">
+          <label class="model-picker" title="切换模型">
+            <svg><use href="#i-chip"/></svg>
+            <select id="model-picker"></select>
+            <svg class="chev"><use href="#i-chevron"/></svg>
+          </label>
+          <span class="spacer"></span>
+          <button id="btn-stop" class="round danger hidden" title="停止生成"><svg><use href="#i-stop"/></svg></button>
+          <button id="btn-send" class="round primary" title="发送"><svg><use href="#i-send"/></svg></button>
+        </div>
       </footer>
     </main>
 
     <!-- 设置 -->
     <section id="view-settings" class="settings hidden">
-      <h2>设置</h2>
+      <div class="settings-scroll">
+        <h2>设置</h2>
 
-      <div id="account-row" class="account hidden">
-        <img id="account-avatar" alt="" referrerpolicy="no-referrer" />
-        <div class="account-info">
-          <div id="account-name"></div>
-          <div id="account-email" class="muted"></div>
+        <div id="account-row" class="card account hidden">
+          <img id="account-avatar" alt="" referrerpolicy="no-referrer" />
+          <div class="account-info">
+            <div id="account-name"></div>
+            <div id="account-email" class="muted"></div>
+          </div>
+          <button id="btn-logout">退出登录</button>
         </div>
-        <button id="btn-logout">退出登录</button>
+
+        <div class="card">
+          <h3>AI 服务</h3>
+          <label class="field">
+            <span>API 服务商</span>
+            <select id="set-provider"></select>
+          </label>
+          <label id="field-baseurl" class="field">
+            <span>接口地址（Base URL）</span>
+            <input id="set-baseurl" type="text" autocomplete="off" placeholder="https://…" />
+          </label>
+          <label class="field">
+            <span>API key</span>
+            <input id="set-key" type="password" autocomplete="off" placeholder="粘贴 API key" />
+            <small id="key-hint" class="muted"></small>
+          </label>
+          <div class="row">
+            <button id="btn-test">测试连接</button>
+            <span id="test-result" class="muted"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>模型</h3>
+          <label class="field">
+            <span>当前模型（可从下面的列表选择，也可以手动填写）</span>
+            <input id="set-model" type="text" autocomplete="off" placeholder="模型名称" />
+          </label>
+          <div class="row">
+            <button id="btn-models"><svg class="btn-icon"><use href="#i-refresh"/></svg>从接口获取模型列表</button>
+            <span id="models-result" class="muted"></span>
+          </div>
+          <input id="model-search" type="text" class="hidden" autocomplete="off" placeholder="搜索模型…" />
+          <ul id="model-list" class="model-list"></ul>
+        </div>
+
+        <div class="card">
+          <h3>快捷键</h3>
+          <p class="muted">点击输入框后直接按下想要的组合键；按 Backspace 清除（不启用）。这些快捷键在任何软件里都能用。</p>
+          <div id="shortcut-list" class="shortcut-list"></div>
+          <label class="field">
+            <span>输入框发送方式</span>
+            <select id="set-sendkey">
+              <option value="enter">Enter 发送，Shift + Enter 换行</option>
+              <option value="ctrlEnter">Ctrl + Enter 发送，Enter 换行</option>
+            </select>
+          </label>
+          <button id="btn-shortcut-reset" class="link">恢复默认快捷键</button>
+        </div>
+
+        <div class="card">
+          <h3>翻译与自动操作</h3>
+          <label class="field">
+            <span>翻译/回答使用的语言</span>
+            <select id="set-lang"></select>
+            <small class="muted">如果原文已经是这种语言，翻译时会自动译成英文（目标语言为英文时译成中文）。</small>
+          </label>
+          <label class="field">
+            <span>复制后自动操作</span>
+            <select id="set-auto">
+              <option value="none">只显示，不自动处理</option>
+              <option value="translate">自动翻译</option>
+              <option value="summarize">自动总结</option>
+              <option value="explain">自动解释</option>
+            </select>
+            <small class="muted">开启后每次复制都会把内容发给所选的 AI 服务（会产生费用）。复制密码等敏感信息前，建议先暂停监听。</small>
+          </label>
+        </div>
+
+        <div class="card">
+          <h3>常规</h3>
+          <label class="check"><input id="set-popup" type="checkbox" /> 复制时自动弹出侧边栏</label>
+          <label class="check"><input id="set-login" type="checkbox" /> 开机自动启动（启动后隐藏在托盘）</label>
+          <p class="muted">版本 <span id="version"></span> <button id="btn-logs" class="link">打开日志文件夹</button></p>
+        </div>
       </div>
 
-      <label class="field">
-        <span>API 服务商</span>
-        <select id="set-provider"></select>
-      </label>
-
-      <label id="field-baseurl" class="field">
-        <span>接口地址（Base URL）</span>
-        <input id="set-baseurl" type="text" autocomplete="off" placeholder="https://…" />
-      </label>
-
-      <label class="field">
-        <span>模型</span>
-        <input id="set-model" type="text" autocomplete="off" list="model-options" placeholder="模型名称" />
-        <datalist id="model-options"></datalist>
-      </label>
-
-      <label class="field">
-        <span>API key</span>
-        <input id="set-key" type="password" autocomplete="off" placeholder="粘贴 API key" />
-        <small id="key-hint" class="muted"></small>
-      </label>
-      <div class="row">
-        <button id="btn-test">测试连接</button>
-        <span id="test-result" class="muted"></span>
-      </div>
-
-      <label class="field">
-        <span>翻译/回答使用的语言</span>
-        <select id="set-lang"></select>
-        <small class="muted">如果原文已经是这种语言，翻译时会自动译成英文（目标语言为英文时译成中文）。</small>
-      </label>
-
-      <label class="field">
-        <span>复制后自动操作</span>
-        <select id="set-auto">
-          <option value="none">只显示，不自动处理</option>
-          <option value="translate">自动翻译</option>
-          <option value="summarize">自动总结</option>
-          <option value="explain">自动解释</option>
-        </select>
-        <small class="muted">开启后每次复制都会把内容发给所选的 AI 服务（会产生费用）。复制密码等敏感信息前，建议先暂停监听。</small>
-      </label>
-
-      <label class="check"><input id="set-popup" type="checkbox" /> 复制时自动弹出侧边栏</label>
-      <label class="check"><input id="set-login" type="checkbox" /> 开机自动启动（启动后隐藏在托盘）</label>
-
-      <p class="muted">
-        显示/隐藏侧边栏快捷键：<kbd id="shortcut"></kbd>　版本 <span id="version"></span>
-        <button id="btn-logs" class="link">打开日志文件夹</button>
-      </p>
-
-      <div class="row">
+      <div class="settings-footer">
         <button id="btn-save" class="primary">保存</button>
         <button id="btn-cancel">返回</button>
         <span id="save-result" class="muted"></span>

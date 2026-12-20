@@ -48,6 +48,15 @@ const server = http.createServer((req, res) => {
       const text = n === 1 ? "**你好，世界。**\n\n- 这是一个测试。" : "这是追问的回答。";
       return sse(res, fakeReply(text, json.model));
     }
+    if (req.method === "GET" && url.pathname === "/v1/models") {
+      const ids = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-test-1"];
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.headers["anthropic-version"]) {
+        const data = ids.map((id) => ({ type: "model", id, display_name: id, created_at: "2026-01-01T00:00:00Z" }));
+        return res.end(JSON.stringify({ data, has_more: false, first_id: ids[0], last_id: ids.at(-1) }));
+      }
+      return res.end(JSON.stringify({ object: "list", data: ids.map((id) => ({ id, object: "model", created: 1, owned_by: "x" })) }));
+    }
     if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
       const json = JSON.parse(body);
       requests.push({ headers: req.headers, body: json, openai: true });
@@ -168,20 +177,48 @@ try {
   await page.click("#btn-watch");
   console.log("✓ 暂停监听有效");
 
-  // 6. 设置页可以打开、保存
+  // 6. 设置页可以打开、保存；自动从接口获取全部模型；可以自定义快捷键
   await page.click("#btn-settings");
+  await page.waitForFunction(() => document.querySelectorAll("#model-list li").length === 5, null, { timeout: 10000 });
+  assert.equal(await page.textContent("#model-list li.selected"), "claude-opus-5-5");
+  await page.click('#model-list li[data-model="claude-sonnet-5-5"]');
+  assert.equal(await page.inputValue("#set-model"), "claude-sonnet-5-5");
+  await page.click('#model-list li[data-model="claude-opus-5-5"]');
+  console.log("✓ 设置页从接口获取并列出全部模型，可点击选择");
+  await page.click('.shortcut-input[data-name="explain"]');
+  await page.keyboard.press("Alt+Shift+E");
+  assert.equal(await page.inputValue('.shortcut-input[data-name="explain"]'), "Alt + Shift + E");
   await page.selectOption("#set-auto", "translate");
   await page.click("#btn-test");
   await page.waitForFunction(() => document.querySelector("#test-result").textContent.includes("连接成功"));
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
-  console.log("✓ 设置页保存、测试连接正常");
+  const savedSettings = JSON.parse(readFileSync(path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json"), "utf8"));
+  assert.equal(savedSettings.shortcuts.explain, "Alt+Shift+E");
+  assert.equal(savedSettings.shortcuts.toggle, "CommandOrControl+Shift+Y");
+  assert.equal(await page.locator("#model-picker option").count(), 5, "输入框旁的模型切换应列出全部模型");
+  console.log("✓ 设置页保存、测试连接、快捷键设置正常");
+
+  // 6b. 输入框旁切换模型后，请求使用新模型；按快捷键处理剪贴板（直接模拟主进程发来的快捷键事件）
+  await page.selectOption("#model-picker", "claude-sonnet-5-5");
+  await page.waitForTimeout(200);
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].webContents.send("ui:shortcut-action", { action: "summarize", text: "Shortcut summary text" }),
+  );
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 3, null, { timeout: 10000 });
+  const sc = requests.at(-1);
+  assert.equal(sc.body.model, "claude-sonnet-5-5");
+  assert.match(sc.body.messages[0].content, /Shortcut summary text/);
+  assert.match(sc.body.messages[0].content, /总结/);
+  await page.selectOption("#model-picker", "claude-opus-5-5");
+  await page.waitForTimeout(200);
+  console.log("✓ 输入框旁可切换模型；快捷键可直接总结剪贴板内容");
 
   // 7. 开启“自动翻译”后，复制即自动请求
   await copyFromOtherApp("Auto translate me");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 3, null, { timeout: 10000 });
-  assert.match(requests[2].body.messages[0].content, /Auto translate me/);
-  assert.equal(requests[2].body.messages.length, 1, "新任务应开启新对话");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 4, null, { timeout: 10000 });
+  assert.match(requests[3].body.messages[0].content, /Auto translate me/);
+  assert.equal(requests[3].body.messages.length, 1, "新任务应开启新对话");
   console.log("✓ 复制后自动翻译");
 
   // 8. 切换到 OpenAI 兼容的第三方服务
@@ -193,8 +230,8 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the third party API");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 4, null, { timeout: 10000 });
-  const oa = requests[3];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
+  const oa = requests[4];
   assert.ok(oa.openai, "应调用 OpenAI 兼容接口");
   assert.equal(oa.headers.authorization, "Bearer sk-third-party");
   assert.equal(oa.body.model, "test-model");
@@ -211,8 +248,8 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the relay");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
-  const relay = requests[4];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 6, null, { timeout: 10000 });
+  const relay = requests[5];
   assert.equal(relay.headers["x-api-key"], "sk-relay");
   assert.equal(relay.body.fallbacks, undefined);
   assert.equal(relay.body.output_config, undefined);

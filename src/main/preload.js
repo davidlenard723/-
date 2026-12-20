@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("sidebar", {
   getSettings: () => ipcRenderer.invoke("settings:get"),
   saveSettings: (partial) => ipcRenderer.invoke("settings:save", partial),
   testConnection: (form) => ipcRenderer.invoke("settings:test", form),
+  listModels: (form) => ipcRenderer.invoke("models:list", form),
 
   login: () => ipcRenderer.invoke("auth:login"),
   cancelLogin: () => ipcRenderer.invoke("auth:cancel"),
@@ -34,4 +35,6 @@ contextBridge.exposeInMainWorld("sidebar", {
   onError: (cb) => on("ai:error", cb),
   onNotice: (cb) => on("ai:notice", cb),
   onOpenSettings: (cb) => on("ui:open-settings", cb),
+  onQuickAsk: (cb) => on("ui:quick-ask", cb),
+  onShortcutAction: (cb) => on("ui:shortcut-action", cb),
 });

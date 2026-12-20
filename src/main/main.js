@@ -1,10 +1,10 @@
 // Electron 主进程：创建停靠在屏幕右侧的侧边栏窗口、托盘图标、全局快捷键，
 // 监听剪贴板，并在这里调用 Claude API（API key 不进入界面层）。
-import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog, crashReporter } from "electron";
+import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog, crashReporter, clipboard } from "electron";
 import path from "node:path";
 import { ClipboardWatcher } from "./clipboard-watcher.js";
-import { getPublicSettings, getActiveProvider, saveSettings, getAccount, setAccount, LANGUAGES } from "./settings-store.js";
-import { startStream, testProvider, describeError } from "./llm.js";
+import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS } from "./settings-store.js";
+import { startStream, testProvider, listModels, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
@@ -12,7 +12,6 @@ import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervis
 import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
 
 const SIDEBAR_WIDTH = 420;
-const TOGGLE_SHORTCUT = "CommandOrControl+Shift+Y";
 
 // 数据目录用纯英文名（默认会用中文的产品名）。Windows 上路径里有中文时，Electron/Chromium 的部分组件会在启动阶段崩溃。
 // 测试时可以指定独立的数据目录。
@@ -150,12 +149,67 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+// ---------- 全局快捷键 ----------
+
+const SHORTCUT_HANDLERS = {
+  toggle: toggleWindow,
+  quickAsk: () => {
+    showWindow();
+    send("ui:quick-ask");
+  },
+  translate: () => runOnClipboard("translate"),
+  summarize: () => runOnClipboard("summarize"),
+  explain: () => runOnClipboard("explain"),
+};
+
+async function runOnClipboard(action) {
+  const text = (await clipboard.readText()).trim();
+  showWindow();
+  send("ui:shortcut-action", { action, text });
+}
+
+/** 按设置重新注册所有全局快捷键，返回每个快捷键的状态：ok / off / conflict / invalid */
+let shortcutStatus = {};
+function applyShortcuts() {
+  globalShortcut.unregisterAll();
+  const { shortcuts } = getPublicSettings();
+  shortcutStatus = {};
+  for (const [name, handler] of Object.entries(SHORTCUT_HANDLERS)) {
+    const acc = shortcuts[name];
+    if (!acc) {
+      shortcutStatus[name] = "off";
+      continue;
+    }
+    try {
+      shortcutStatus[name] = globalShortcut.register(acc, handler) ? "ok" : "conflict";
+    } catch {
+      shortcutStatus[name] = "invalid";
+    }
+    if (shortcutStatus[name] !== "ok") log(`[警告] 快捷键 ${acc}（${name}）${shortcutStatus[name] === "conflict" ? "被其他软件占用" : "格式不正确"}`);
+  }
+  refreshTray();
+  return shortcutStatus;
+}
+
+/** 设置页表单（可能还没保存）对应的服务商配置 */
+function formProvider(form) {
+  const saved = getActiveProvider();
+  const p = getPublicSettings().providers.find((x) => x.id === form.provider) ?? saved;
+  const sameProvider = p.id === saved.id;
+  return {
+    ...p,
+    baseURL: form.baseURL?.trim().replace(/\/+$/, "") ?? p.baseURL,
+    model: form.model?.trim() || p.model,
+    apiKey: form.apiKey?.trim() || (sameProvider ? saved.apiKey : getSavedKey(p.id)),
+  };
+}
+
 // ---------- 托盘 ----------
 
 function buildTrayMenu() {
   const watching = watcher?.running ?? false;
   return Menu.buildFromTemplate([
-    { label: "显示 / 隐藏侧边栏", accelerator: TOGGLE_SHORTCUT, click: toggleWindow },
+    { label: "显示 / 隐藏侧边栏", accelerator: getPublicSettings().shortcuts.toggle || undefined, click: toggleWindow },
     {
       label: watching ? "暂停监听剪贴板" : "恢复监听剪贴板",
       click: () => setWatching(!watching),
@@ -289,12 +343,13 @@ async function runTask(id, action, text) {
 
 function registerIpc() {
   ipcMain.handle("settings:get", () => ({
-    settings: getPublicSettings(),
+    settings: { ...getPublicSettings(), shortcutStatus },
     languages: LANGUAGES,
     account: getAccount(),
     loginEnabled: googleConfig().enabled,
     watching: watcher.running,
-    shortcut: TOGGLE_SHORTCUT.replace("CommandOrControl", process.platform === "darwin" ? "Cmd" : "Ctrl"),
+    platform: process.platform,
+    defaultShortcuts: DEFAULT_SHORTCUTS,
     version: app.getVersion(),
   }));
 
@@ -305,21 +360,19 @@ function registerIpc() {
       app.setLoginItemSettings({ openAtLogin: Boolean(partial.openAtLogin), args: ["--hidden"] });
     }
     if ("watchClipboard" in partial) setWatching(Boolean(partial.watchClipboard));
-    return saved;
+    if ("shortcuts" in partial) applyShortcuts();
+    return { ...saved, shortcutStatus };
+  });
+
+  // 获取模型列表：表单里的值优先，没填的用已保存的；成功后缓存下来，输入框旁的模型切换也能用
+  ipcMain.handle("models:list", async (_e, form) => {
+    const r = await listModels(formProvider(form));
+    if (r.ok) saveModelList(form.provider, r.models);
+    return r;
   });
 
   // 用设置页上还没保存的值测试连接：表单里的值优先，没填的用已保存的
-  ipcMain.handle("settings:test", (_e, form) => {
-    const saved = getActiveProvider();
-    const p = getPublicSettings().providers.find((x) => x.id === form.provider) ?? saved;
-    const sameProvider = p.id === saved.id;
-    return testProvider({
-      ...p,
-      baseURL: form.baseURL?.trim().replace(/\/+$/, "") ?? p.baseURL,
-      model: form.model?.trim() || p.model,
-      apiKey: form.apiKey?.trim() || (sameProvider ? saved.apiKey : ""),
-    });
-  });
+  ipcMain.handle("settings:test", (_e, form) => testProvider(formProvider(form)));
 
   ipcMain.handle("auth:login", async () => {
     try {
@@ -461,11 +514,7 @@ function startApp() {
     step("开始值班", () => startHeartbeat(() => showWindow()));
     step("创建托盘图标", createTray);
     step("开始监听剪贴板", () => getPublicSettings().watchClipboard && watcher.start());
-    step("注册快捷键", () => {
-      if (!globalShortcut.register(TOGGLE_SHORTCUT, toggleWindow)) {
-        log(`[警告] 快捷键 ${TOGGLE_SHORTCUT} 被其他软件占用，可以用托盘图标打开侧边栏。`);
-      }
-    });
+    step("注册快捷键", applyShortcuts);
     step("监听显示器变化", () => screen.on("display-metrics-changed", () => dockToRight(win)));
   });
 

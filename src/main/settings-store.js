@@ -17,6 +17,15 @@ export const LANGUAGES = [
   "Русский",
 ];
 
+// 全局快捷键（在任何软件里都能用）。空字符串表示不启用。格式见 Electron Accelerator。
+export const DEFAULT_SHORTCUTS = {
+  toggle: "CommandOrControl+Shift+Y", // 显示/隐藏侧边栏
+  quickAsk: "Alt+Shift+Q", // 打开侧边栏并定位到输入框
+  translate: "Alt+Shift+T", // 翻译剪贴板里的文字
+  summarize: "Alt+Shift+S", // 总结剪贴板里的文字
+  explain: "", // 解释剪贴板里的文字
+};
+
 export const DEFAULTS = {
   provider: "anthropic", // 当前使用的服务商 id，见 providers.js
   targetLang: "简体中文",
@@ -25,6 +34,8 @@ export const DEFAULTS = {
   watchClipboard: true, // 是否监听剪贴板
   pinned: true, // 侧边栏置顶
   openAtLogin: false, // 开机自动启动
+  sendKey: "enter", // 输入框发送方式：enter（Enter 发送，Shift+Enter 换行）| ctrlEnter（Ctrl+Enter 发送）
+  shortcuts: DEFAULT_SHORTCUTS,
 };
 
 function filePath() {
@@ -70,7 +81,9 @@ function providerConfig(raw, id) {
     official: p.official,
     baseURL: saved.baseURL ?? p.baseURL,
     model: saved.model || p.defaultModel,
-    models: p.models,
+    // 从接口获取到的模型列表优先，没有就用预设
+    models: saved.models?.length ? saved.models : p.models,
+    modelsFetched: Boolean(saved.models?.length),
     keyHint: p.keyHint,
     hasApiKey: Boolean(raw.apiKeys?.[id]) || (p.official && Boolean(process.env.ANTHROPIC_API_KEY)),
   };
@@ -81,6 +94,7 @@ export function getPublicSettings() {
   const raw = readRaw();
   const out = {};
   for (const k of Object.keys(DEFAULTS)) out[k] = raw[k] ?? DEFAULTS[k];
+  out.shortcuts = { ...DEFAULT_SHORTCUTS, ...(raw.shortcuts ?? {}) };
   out.providers = PROVIDERS.map((p) => providerConfig(raw, p.id));
   const current = providerConfig(raw, out.provider);
   out.model = current.model;
@@ -88,15 +102,19 @@ export function getPublicSettings() {
   return out;
 }
 
+/** 某个服务商已保存的 API key（Claude 官方在开发/测试时也可以用环境变量提供） */
+export function getSavedKey(id) {
+  const raw = readRaw();
+  const key = decrypt(raw.apiKeys?.[id]);
+  if (!key && getProvider(id).official && process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY;
+  return key;
+}
+
 /** 主进程调用 API 时使用：当前服务商的完整配置（含 key）。 */
 export function getActiveProvider() {
   const raw = readRaw();
   const id = raw.provider ?? DEFAULTS.provider;
-  const cfg = providerConfig(raw, id);
-  let apiKey = decrypt(raw.apiKeys?.[id]);
-  // 开发/测试时可用环境变量提供 Claude 官方的 key
-  if (!apiKey && cfg.official && process.env.ANTHROPIC_API_KEY) apiKey = process.env.ANTHROPIC_API_KEY;
-  return { ...cfg, apiKey };
+  return { ...providerConfig(raw, id), apiKey: getSavedKey(id) };
 }
 
 /**
@@ -108,6 +126,12 @@ export function saveSettings(partial) {
   const raw = readRaw();
   for (const k of Object.keys(DEFAULTS)) {
     if (k in partial) raw[k] = partial[k];
+  }
+  if (partial.shortcuts) {
+    raw.shortcuts = {};
+    for (const k of Object.keys(DEFAULT_SHORTCUTS)) {
+      raw.shortcuts[k] = typeof partial.shortcuts[k] === "string" ? partial.shortcuts[k].trim() : DEFAULT_SHORTCUTS[k];
+    }
   }
   const id = partial.provider ?? raw.provider ?? DEFAULTS.provider;
   if ("baseURL" in partial || "model" in partial) {
@@ -123,6 +147,15 @@ export function saveSettings(partial) {
   if (partial.clearApiKey && raw.apiKeys) delete raw.apiKeys[id];
   writeRaw(raw);
   return getPublicSettings();
+}
+
+/** 保存从接口获取到的模型列表（不切换当前服务商）。 */
+export function saveModelList(id, models) {
+  const raw = readRaw();
+  raw.providers ??= {};
+  raw.providers[id] ??= {};
+  raw.providers[id].models = models;
+  writeRaw(raw);
 }
 
 /** 登录信息（Google 账号资料），也保存在本机。 */
