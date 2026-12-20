@@ -263,6 +263,26 @@ try {
   assert.ok(readFileSync(logPath, "utf8").split("收到显示窗口的请求").length > before, "接管的实例应该收到显示请求");
   console.log("✓ 接管后再次打开，由接管的实例显示窗口");
   takeover.kill("SIGKILL");
+
+  // 13/14. Windows 上实际遇到的情况：占着锁的进程还活着，但卡在启动半路，或者不回应显示请求。
+  // 用一个活着的无关进程冒充它，并让新程序假装拿不到锁。
+  for (const [name, hbFields, pattern] of [
+    ["卡在启动半路", { ready: false, startedAt: Date.now() }, /启动后一直没有完成，由本次启动接管/],
+    ["不回应显示请求", { ready: true }, /没有回应显示请求，由本次启动接管/],
+  ]) {
+    // 接管时会结束冒充的进程，所以每次换一个
+    const zombie = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
+    const dir = mkdtempSync(path.join(os.tmpdir(), "aisb-guard-"));
+    writeFileSync(path.join(dir, "instance.json"), JSON.stringify({ pid: zombie.pid, ts: Date.now(), ...hbFields }));
+    const env = { ...mainEnv, AI_SIDEBAR_USER_DATA: dir, AI_SIDEBAR_TEST_NO_LOCK: "1", AI_SIDEBAR_START_TIMEOUT_MS: "1500" };
+    const p = spawn(electronPath, ["--no-sandbox", "."], { env, stdio: "ignore" });
+    await waitForLog(dir, pattern);
+    await waitForLog(dir, /显示窗口（/);
+    assert.equal(p.exitCode, null, "接管的实例应该保持运行");
+    p.kill("SIGKILL");
+    zombie.kill("SIGKILL");
+    console.log(`✓ 已有实例${name}时，新启动会接管并显示窗口`);
+  }
 } catch (err) {
   failed = true;
   console.error("❌ 测试失败：", err);
