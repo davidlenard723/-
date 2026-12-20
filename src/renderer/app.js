@@ -1,17 +1,29 @@
-// 侧边栏界面逻辑。和系统、Claude API 的交互都通过 preload 暴露的 window.sidebar 完成。
+// 侧边栏界面逻辑。和系统、AI 接口的交互都通过 preload 暴露的 window.sidebar 完成。
 import { renderMarkdown } from "./markdown.js";
 
 const api = window.sidebar;
 const $ = (id) => document.getElementById(id);
 
-const ACTION_LABEL = { translate: "翻译", summarize: "总结", explain: "解释", chat: "追问" };
+const ACTION_LABEL = { translate: "翻译", summarize: "总结", explain: "解释", chat: "提问" };
 const HISTORY_MAX = 20;
+const COLLAPSE_CHARS = 280; // 用户消息超过这个长度时默认折叠
+
+const SHORTCUT_LABELS = {
+  toggle: "显示 / 隐藏侧边栏",
+  quickAsk: "快速提问（打开并定位到输入框）",
+  translate: "翻译剪贴板里的文字",
+  summarize: "总结剪贴板里的文字",
+  explain: "解释剪贴板里的文字",
+};
 
 let settings = {};
 let account = null;
 let loginEnabled = false;
 let watching = true;
 let busy = false;
+let platform = "win32";
+let defaultShortcuts = {};
+let shortcutDraft = {}; // 设置页里正在编辑的快捷键
 const clipHistory = []; // 最近复制的内容（只在内存里，关闭应用即清空）
 
 // 每个请求 id 对应的结果卡片和已收到的文字
@@ -26,13 +38,13 @@ async function init() {
   watching = info.watching;
   account = info.account;
   loginEnabled = info.loginEnabled;
+  platform = info.platform;
+  defaultShortcuts = info.defaultShortcuts;
 
   fillSelect($("set-provider"), settings.providers.map((p) => [p.id, p.name]));
   fillSelect($("set-lang"), info.languages.map((l) => [l, l]));
   fillSelect($("quick-lang"), info.languages.map((l) => [l, l]));
-  $("shortcut").textContent = info.shortcut;
   $("version").textContent = info.version;
-  $("btn-hide").title = `隐藏（${info.shortcut} 可随时呼出）`;
 
   renderState();
   bindEvents();
@@ -55,6 +67,10 @@ function fillSelect(select, options) {
   }
 }
 
+function currentProvider() {
+  return settings.providers.find((p) => p.id === settings.provider) ?? settings.providers[0];
+}
+
 function renderState() {
   $("banner-key").classList.toggle("hidden", settings.hasApiKey);
   $("quick-lang").value = settings.targetLang;
@@ -64,6 +80,36 @@ function renderState() {
   $("btn-watch").title = watching ? "正在监听剪贴板（点击暂停）" : "已暂停监听剪贴板（点击恢复）";
   $("watch-state").textContent = watching ? "监听中" : "已暂停";
   $("watch-state").classList.toggle("off", !watching);
+
+  const sc = settings.shortcuts;
+  $("btn-hide").title = sc.toggle ? `隐藏（${fmtAcc(sc.toggle)} 可随时呼出）` : "隐藏";
+  const sendHint = settings.sendKey === "ctrlEnter" ? "Ctrl + Enter 发送" : "Enter 发送，Shift + Enter 换行";
+  $("followup").placeholder = `输入问题…（${sendHint}）`;
+  $("toolbar-hint").textContent = sc.quickAsk ? `${fmtAcc(sc.quickAsk)} 快速提问` : "";
+
+  renderModelPicker();
+  renderWelcomeShortcuts();
+}
+
+function renderModelPicker() {
+  const p = currentProvider();
+  const models = [...new Set([settings.model, ...p.models].filter(Boolean))];
+  fillSelect($("model-picker"), models.map((m) => [m, m]));
+  $("model-picker").value = settings.model;
+  $("model-picker").title = `${p.name} · ${settings.model}（点击切换模型）`;
+}
+
+function renderWelcomeShortcuts() {
+  const ul = $("welcome-shortcuts");
+  ul.innerHTML = "";
+  for (const [name, label] of Object.entries(SHORTCUT_LABELS)) {
+    const acc = settings.shortcuts[name];
+    if (!acc) continue;
+    const li = el("li");
+    li.appendChild(el("kbd", "", fmtAcc(acc)));
+    li.appendChild(el("span", "", label));
+    ul.appendChild(li);
+  }
 }
 
 // ---------- 事件 ----------
@@ -75,7 +121,9 @@ function bindEvents() {
 
   $("btn-send").addEventListener("click", sendFollowup);
   $("followup").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key !== "Enter" || e.isComposing) return;
+    const send = settings.sendKey === "ctrlEnter" ? e.ctrlKey || e.metaKey : !e.shiftKey;
+    if (send) {
       e.preventDefault();
       sendFollowup();
     }
@@ -83,6 +131,23 @@ function bindEvents() {
   $("followup").addEventListener("input", autoGrow);
   $("btn-stop").addEventListener("click", () => api.stop());
   $("btn-new").addEventListener("click", clearOutput);
+  $("btn-clip-clear").addEventListener("click", () => {
+    $("source").value = "";
+    $("clip-label").textContent = "复制任意软件里的文字，会自动出现在这里";
+  });
+
+  $("btn-history").addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("history").classList.toggle("hidden");
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".history-wrap")) $("history").classList.add("hidden");
+  });
+
+  $("model-picker").addEventListener("change", async (e) => {
+    settings = await api.saveSettings({ model: e.target.value });
+    renderState();
+  });
 
   $("btn-watch").addEventListener("click", () => api.setWatching(!watching));
   $("btn-pin").addEventListener("click", async () => {
@@ -96,6 +161,7 @@ function bindEvents() {
     settings = await api.saveSettings({ targetLang: e.target.value });
   });
 
+  // 设置页
   $("btn-save").addEventListener("click", saveSettingsForm);
   $("btn-cancel").addEventListener("click", closeSettings);
   $("btn-test").addEventListener("click", async () => {
@@ -103,9 +169,17 @@ function bindEvents() {
     const r = await api.testConnection(readProviderForm());
     $("test-result").textContent = (r.ok ? "✅ " : "❌ ") + r.message;
   });
-  $("set-provider").addEventListener("change", (e) => fillProviderForm(e.target.value));
+  $("btn-models").addEventListener("click", fetchModels);
+  $("model-search").addEventListener("input", () => renderModelList());
+  $("set-model").addEventListener("input", () => renderModelList());
+  $("set-provider").addEventListener("change", (e) => fillProviderForm(e.target.value, true));
   $("btn-logs").addEventListener("click", () => api.openLogs());
+  $("btn-shortcut-reset").addEventListener("click", () => {
+    shortcutDraft = { ...defaultShortcuts };
+    renderShortcutList();
+  });
 
+  // 登录
   $("btn-login").addEventListener("click", login);
   $("btn-login-cancel").addEventListener("click", () => api.cancelLogin());
   $("btn-logout").addEventListener("click", async () => {
@@ -116,8 +190,9 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (!$("view-settings").classList.contains("hidden")) closeSettings();
+    if (e.key === "Escape" && !e.defaultPrevented) {
+      if (!$("history").classList.contains("hidden")) $("history").classList.add("hidden");
+      else if (!$("view-settings").classList.contains("hidden")) closeSettings();
       else api.hide();
     }
   });
@@ -139,16 +214,35 @@ function bindEvents() {
   api.onOpenSettings(() => {
     if (!(loginEnabled && !account)) openSettings();
   });
+  api.onQuickAsk(() => {
+    if (loginEnabled && !account) return;
+    showView("main");
+    $("followup").focus();
+  });
+  api.onShortcutAction(({ action, text }) => {
+    if (loginEnabled && !account) return;
+    showView("main");
+    if (!text) {
+      flash($("clip-card"));
+      $("clip-label").textContent = "剪贴板里没有文字，先复制一段再按快捷键";
+      return;
+    }
+    setClip(text, Date.now(), "剪贴板");
+    runAction(action);
+  });
 }
 
 // ---------- 剪贴板 ----------
 
-function onClipboard({ text, at }) {
+function setClip(text, at, prefix = "最新复制") {
   $("source").value = text;
-  $("clip-label").textContent = `最新复制 · ${formatTime(at)} · ${text.length} 字`;
-  flash($("source").closest(".clip-card"));
-  addHistory(text, at);
+  $("clip-label").textContent = `${prefix} · ${formatTime(at)} · ${text.length} 字`;
+  flash($("clip-card"));
+}
 
+function onClipboard({ text, at }) {
+  setClip(text, at);
+  addHistory(text, at);
   if (settings.autoAction && settings.autoAction !== "none" && settings.hasApiKey) {
     runAction(settings.autoAction);
   }
@@ -163,24 +257,34 @@ function addHistory(text, at) {
   const list = $("history-list");
   list.innerHTML = "";
   for (const h of clipHistory) {
-    const li = el("li", "", `${formatTime(h.at)}  ${h.text.replace(/\s+/g, " ").slice(0, 80)}`);
+    const li = el("li");
+    li.appendChild(el("span", "time", formatTime(h.at)));
+    li.appendChild(el("span", "text", h.text.replace(/\s+/g, " ").slice(0, 80)));
     li.title = h.text.slice(0, 500);
     li.addEventListener("click", () => {
-      $("source").value = h.text;
-      $("clip-label").textContent = `复制于 ${formatTime(h.at)} · ${h.text.length} 字`;
+      setClip(h.text, h.at, "复制于");
+      $("history").classList.add("hidden");
     });
     list.appendChild(li);
   }
   $("history-count").textContent = clipHistory.length;
+  $("history-count").classList.toggle("hidden", clipHistory.length === 0);
+  $("history-empty").classList.toggle("hidden", clipHistory.length > 0);
 }
 
-// ---------- 请求 Claude ----------
+// ---------- 请求 AI ----------
 
 async function runAction(action) {
-  const text = $("source").value.trim();
+  // 优先处理复制的内容；没有的话处理输入框里的文字
+  let text = $("source").value.trim();
+  if (!text && $("followup").value.trim()) {
+    text = $("followup").value.trim();
+    $("followup").value = "";
+    autoGrow();
+  }
   if (!text) {
     $("source").focus();
-    flash($("source").closest(".clip-card"));
+    flash($("clip-card"));
     return;
   }
   if (!settings.hasApiKey) {
@@ -188,8 +292,7 @@ async function runAction(action) {
     return;
   }
   startDivider();
-  const preview = text.replace(/\s+/g, " ").slice(0, 60) + (text.length > 60 ? "…" : "");
-  addUserMessage(ACTION_LABEL[action], preview);
+  addUserMessage(ACTION_LABEL[action], text);
   await ask(action, text);
 }
 
@@ -202,14 +305,21 @@ async function sendFollowup() {
   }
   $("followup").value = "";
   autoGrow();
-  addUserMessage("追问", text);
+  addUserMessage(null, text);
   await ask("chat", text);
 }
 
 async function ask(action, text) {
   $("empty-tip").classList.add("hidden");
   const replyEl = el("div", "msg assistant streaming");
-  replyEl.appendChild(el("div", "body"));
+  const head = el("div", "head");
+  head.appendChild(el("span", "avatar", "AI"));
+  head.appendChild(el("span", "name", "AI 侧边栏"));
+  head.appendChild(el("span", "badge model", settings.model));
+  replyEl.appendChild(head);
+  const body = el("div", "body");
+  body.appendChild(el("span", "typing"));
+  replyEl.appendChild(body);
   $("output").appendChild(replyEl);
   scrollToBottom(true);
   setBusy(true);
@@ -246,17 +356,20 @@ function onDone({ id, truncated, servedBy }) {
   cancelAnimationFrame(r.frame);
   r.el.querySelector(".body").innerHTML = renderMarkdown(r.text);
   r.el.classList.remove("streaming");
+  if (servedBy) r.el.querySelector(".badge.model").textContent = servedBy;
 
   const meta = el("div", "meta");
-  const copyBtn = el("button", "", "复制");
+  const copyBtn = el("button", "ghost");
+  copyBtn.appendChild(icon("i-copy"));
+  const copyText = el("span", "", "复制");
+  copyBtn.appendChild(copyText);
   copyBtn.addEventListener("click", async () => {
     await api.copy(r.text);
-    copyBtn.textContent = "已复制";
-    setTimeout(() => (copyBtn.textContent = "复制"), 1200);
+    copyText.textContent = "已复制";
+    setTimeout(() => (copyText.textContent = "复制"), 1200);
   });
   meta.appendChild(copyBtn);
   if (truncated) meta.appendChild(el("span", "", "回答太长被截断了，可以追问“继续”。"));
-  if (servedBy) meta.appendChild(el("span", "", `由 ${servedBy} 回答`));
   r.el.appendChild(meta);
 
   finishRequest(id);
@@ -271,8 +384,12 @@ function onError({ id, message, needKey, cancelled }) {
     } else {
       r.el.classList.remove("streaming");
       // 已经生成的部分保留，下面附上错误信息
-      if (!r.text) r.el.className = "msg error";
-      r.el.appendChild(el("div", r.text ? "meta" : "", message));
+      if (!r.text) {
+        r.el.classList.add("error");
+        r.el.querySelector(".body").textContent = message;
+      } else {
+        r.el.appendChild(el("div", "meta", message));
+      }
     }
   } else if (!cancelled) {
     $("output").appendChild(el("div", "msg error", message));
@@ -296,18 +413,31 @@ function setBusy(b) {
   $("btn-stop").classList.toggle("hidden", !b);
 }
 
-// ---------- 结果区 ----------
+// ---------- 对话区 ----------
 
 function addUserMessage(tag, text) {
+  $("empty-tip").classList.add("hidden");
   const m = el("div", "msg user");
-  m.appendChild(el("span", "tag", tag));
-  m.appendChild(el("span", tag === "追问" ? "" : "preview", text));
+  const bubble = el("div", "bubble");
+  if (tag) bubble.appendChild(el("span", "tag", tag));
+  const body = el("div", "text", text);
+  bubble.appendChild(body);
+  if (text.length > COLLAPSE_CHARS) {
+    body.classList.add("collapsed");
+    const more = el("button", "link more", "展开全文");
+    more.addEventListener("click", () => {
+      const collapsed = body.classList.toggle("collapsed");
+      more.textContent = collapsed ? "展开全文" : "收起";
+    });
+    bubble.appendChild(more);
+  }
+  m.appendChild(bubble);
   $("output").appendChild(m);
 }
 
 function startDivider() {
   const hasMessages = $("output").querySelector(".msg");
-  if (hasMessages) $("output").appendChild(el("div", "divider", "—— 新任务 ——"));
+  if (hasMessages) $("output").appendChild(el("div", "divider", "新任务"));
 }
 
 function clearOutput() {
@@ -326,8 +456,6 @@ function scrollToBottom(force = false) {
   const o = $("output");
   if (force || isNearBottom()) o.scrollTop = o.scrollHeight;
 }
-
-// ---------- 设置 ----------
 
 // ---------- 登录 ----------
 
@@ -357,22 +485,58 @@ function renderAccount() {
 
 // ---------- 设置 ----------
 
-function fillProviderForm(providerId) {
+let modelOptions = []; // 设置页模型列表
+
+function fillProviderForm(providerId, autoFetch = false) {
   const p = settings.providers.find((x) => x.id === providerId);
   $("set-provider").value = p.id;
   $("field-baseurl").classList.toggle("hidden", p.official);
   $("set-baseurl").value = p.baseURL;
   $("set-model").value = p.model;
-  const list = $("model-options");
-  list.innerHTML = "";
-  for (const m of p.models) {
-    const o = document.createElement("option");
-    o.value = m;
-    list.appendChild(o);
-  }
   $("set-key").value = "";
   $("key-hint").textContent = (p.hasApiKey ? "已保存（出于安全不显示），留空表示不修改。" : "") + p.keyHint;
   $("test-result").textContent = "";
+  $("model-search").value = "";
+  modelOptions = p.models;
+  $("models-result").textContent = p.modelsFetched ? `已从接口获取 ${p.models.length} 个模型` : p.models.length ? "下面是常用模型，点上方按钮获取全部" : "";
+  renderModelList();
+  // 已经有 key 但还没获取过列表：自动获取一次
+  if (autoFetch && p.hasApiKey && !p.modelsFetched && (p.official || p.baseURL)) fetchModels();
+}
+
+async function fetchModels() {
+  $("models-result").textContent = "正在获取…";
+  $("btn-models").disabled = true;
+  const form = readProviderForm();
+  const r = await api.listModels(form);
+  $("btn-models").disabled = false;
+  $("models-result").textContent = (r.ok ? "✅ " : "❌ ") + r.message;
+  if (r.ok && $("set-provider").value === form.provider) {
+    modelOptions = r.models;
+    const p = settings.providers.find((x) => x.id === form.provider);
+    p.models = r.models;
+    p.modelsFetched = true;
+    renderModelList();
+  }
+}
+
+function renderModelList() {
+  const list = $("model-list");
+  const current = $("set-model").value.trim();
+  const q = $("model-search").value.trim().toLowerCase();
+  $("model-search").classList.toggle("hidden", modelOptions.length <= 10);
+  list.innerHTML = "";
+  const shown = modelOptions.filter((m) => !q || m.toLowerCase().includes(q));
+  for (const m of shown) {
+    const li = el("li", m === current ? "selected" : "", m);
+    li.dataset.model = m;
+    li.addEventListener("click", () => {
+      $("set-model").value = m;
+      renderModelList();
+    });
+    list.appendChild(li);
+  }
+  list.classList.toggle("hidden", shown.length === 0);
 }
 
 function readProviderForm() {
@@ -385,13 +549,93 @@ function readProviderForm() {
   };
 }
 
+// 快捷键录制
+function renderShortcutList(status = settings.shortcutStatus ?? {}) {
+  const box = $("shortcut-list");
+  box.innerHTML = "";
+  for (const [name, label] of Object.entries(SHORTCUT_LABELS)) {
+    const row = el("div", "shortcut-row");
+    row.appendChild(el("span", "label", label));
+    const input = el("input", "shortcut-input");
+    input.type = "text";
+    input.readOnly = true;
+    input.dataset.name = name;
+    input.value = shortcutDraft[name] ? fmtAcc(shortcutDraft[name]) : "";
+    input.placeholder = "未启用";
+    input.addEventListener("focus", () => (input.placeholder = "请按下组合键…"));
+    input.addEventListener("blur", () => (input.placeholder = "未启用"));
+    input.addEventListener("keydown", (e) => recordShortcut(e, name));
+    row.appendChild(input);
+    const state = el("span", "state");
+    const dup = shortcutDraft[name] && Object.entries(shortcutDraft).some(([k, v]) => k !== name && v === shortcutDraft[name]);
+    if (dup) state.textContent = "重复";
+    else if (status[name] === "conflict" && shortcutDraft[name] === settings.shortcuts[name]) state.textContent = "被占用";
+    else if (status[name] === "invalid" && shortcutDraft[name] === settings.shortcuts[name]) state.textContent = "无效";
+    state.classList.toggle("bad", Boolean(state.textContent));
+    row.appendChild(state);
+    box.appendChild(row);
+  }
+}
+
+const KEY_NAMES = {
+  Space: "Space", Enter: "Enter", Tab: "Tab", Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
+  Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", ArrowUp: "Up", ArrowDown: "Down",
+  ArrowLeft: "Left", ArrowRight: "Right", Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", Insert: "Insert",
+};
+
+function recordShortcut(e, name) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Escape") {
+    e.target.blur();
+    return;
+  }
+  const mods = [];
+  if (platform === "darwin") {
+    if (e.metaKey) mods.push("CommandOrControl");
+    if (e.ctrlKey) mods.push("Control");
+  } else if (e.ctrlKey) mods.push("CommandOrControl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (!mods.length && (e.key === "Backspace" || e.key === "Delete")) {
+    shortcutDraft[name] = "";
+    renderShortcutList();
+    return;
+  }
+  let key = null;
+  if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
+  else if (/^Digit\d$/.test(e.code)) key = e.code.slice(5);
+  else if (/^F\d{1,2}$/.test(e.code)) key = e.code;
+  else if (/^Numpad\d$/.test(e.code)) key = "num" + e.code.slice(6);
+  else if (KEY_NAMES[e.code]) key = KEY_NAMES[e.code];
+  if (!key) return; // 只按了修饰键，继续等
+  if (!mods.length && !/^F\d/.test(key)) return; // 普通按键必须配合 Ctrl/Alt/Shift，避免影响正常打字
+  shortcutDraft[name] = [...mods, key].join("+");
+  renderShortcutList();
+  document.querySelector(`.shortcut-input[data-name="${name}"]`)?.focus();
+}
+
+function fmtAcc(acc) {
+  if (!acc) return "";
+  const mac = platform === "darwin";
+  return acc
+    .replace("CommandOrControl", mac ? "⌘" : "Ctrl")
+    .replace("Control", mac ? "⌃" : "Ctrl")
+    .replace("Alt", mac ? "⌥" : "Alt")
+    .split("+")
+    .join(" + ");
+}
+
 function openSettings() {
   renderAccount();
-  fillProviderForm(settings.provider);
+  fillProviderForm(settings.provider, true);
   $("set-lang").value = settings.targetLang;
   $("set-auto").value = settings.autoAction;
   $("set-popup").checked = settings.popupOnCopy;
   $("set-login").checked = settings.openAtLogin;
+  $("set-sendkey").value = settings.sendKey;
+  shortcutDraft = { ...settings.shortcuts };
+  renderShortcutList();
   $("save-result").textContent = "";
   showView("settings");
 }
@@ -402,13 +646,26 @@ function closeSettings() {
 }
 
 async function saveSettingsForm() {
+  const before = { ...settings.shortcuts };
   settings = await api.saveSettings({
     ...readProviderForm(),
     targetLang: $("set-lang").value,
     autoAction: $("set-auto").value,
     popupOnCopy: $("set-popup").checked,
     openAtLogin: $("set-login").checked,
+    sendKey: $("set-sendkey").value,
+    shortcuts: shortcutDraft,
   });
+  // 这次改过、但注册不上的快捷键（没改动的不拦着保存）
+  const bad = Object.entries(settings.shortcutStatus ?? {}).filter(
+    ([name, s]) => (s === "conflict" || s === "invalid") && settings.shortcuts[name] !== before[name],
+  );
+  if (bad.length) {
+    // 有快捷键注册不上：留在设置页，标出来
+    renderShortcutList();
+    $("save-result").textContent = `已保存，但有 ${bad.length} 个快捷键被其他软件占用或无效，请换一个组合`;
+    return;
+  }
   $("save-result").textContent = "已保存 ✅";
   setTimeout(closeSettings, 500);
 }
@@ -420,6 +677,14 @@ function el(tag, className = "", text = "") {
   if (className) e.className = className;
   if (text) e.textContent = text;
   return e;
+}
+
+function icon(id) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#${id}`);
+  svg.appendChild(use);
+  return svg;
 }
 
 function formatTime(ts) {
@@ -436,7 +701,7 @@ function flash(node) {
 function autoGrow() {
   const t = $("followup");
   t.style.height = "auto";
-  t.style.height = Math.min(t.scrollHeight, 120) + "px";
+  t.style.height = Math.min(Math.max(t.scrollHeight, 44), 160) + "px";
 }
 
 init();

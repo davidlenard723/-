@@ -25,6 +25,10 @@ export function startStream({ provider, messages, effort, onText }) {
   return streamAnthropic({ provider, messages, effort, onText });
 }
 
+// 用户可以从模型列表里选任意模型，旧模型不认识某些参数，所以按模型决定是否发送
+const supportsEffort = (m) => /^claude-(fable|mythos|opus|sonnet|haiku)-5/.test(m) || /^claude-opus-4-[5-9]/.test(m) || /^claude-sonnet-4-6/.test(m);
+const supportsFallback = (m) => /^claude-(fable|mythos)-5|^claude-opus-5|^claude-sonnet-5-5/.test(m);
+
 function anthropicClient(provider) {
   if (provider.official) return new Anthropic({ apiKey: provider.apiKey });
   // 第三方中转：SDK 默认用 Authorization: Bearer 发送 key，很多中转只认 x-api-key，所以两个都带上
@@ -45,14 +49,11 @@ function streamAnthropic({ provider, messages, effort, onText }) {
   };
   let stream;
   if (provider.official) {
-    stream = client.beta.messages.stream({
-      ...params,
-      output_config: { effort },
-      // 服务端拒答回退：主模型因安全策略拒绝时，服务端自动换用默认的回退模型继续回答。
-      // 不支持回退的模型会忽略 "default"，照常只用请求的模型。
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-    });
+    const extra = {};
+    if (supportsEffort(provider.model)) extra.output_config = { effort };
+    // 服务端拒答回退：主模型因安全策略拒绝时，服务端自动换用默认的回退模型继续回答。只对支持的模型发送。
+    if (supportsFallback(provider.model)) Object.assign(extra, { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" });
+    stream = client.beta.messages.stream({ ...params, ...extra });
   } else {
     // 第三方服务只发送最基本的参数，避免对方不认识官方专有参数而报错
     stream = client.messages.stream(params);
@@ -124,6 +125,49 @@ function streamOpenAI({ provider, messages, onText }) {
   })();
 
   return { abort: () => controller.abort(), done };
+}
+
+/**
+ * 从服务商接口获取可用的模型列表（GET /v1/models）。
+ * @returns {Promise<{ ok: boolean, models?: string[], message: string }>}
+ */
+export async function listModels(provider) {
+  if (!provider.apiKey) return { ok: false, message: "请先填写 API key。" };
+  if (!provider.official && !provider.baseURL) return { ok: false, message: "请先填写接口地址。" };
+  const collect = async (page) => {
+    const ids = [];
+    for await (const m of page) {
+      if (m?.id && !ids.includes(m.id)) ids.push(m.id);
+      if (ids.length >= 2000) break;
+    }
+    return ids;
+  };
+  const openaiList = (baseURL) => collect(new OpenAI({ apiKey: provider.apiKey, baseURL, maxRetries: 0, timeout: 20000 }).models.list());
+  try {
+    let ids;
+    if (provider.type === "openai") {
+      ids = await openaiList(provider.baseURL || undefined);
+    } else {
+      try {
+        ids = await collect(anthropicClient(provider).models.list({ limit: 1000 }));
+      } catch (err) {
+        // 很多中转只提供 OpenAI 格式的 /v1/models，换一种方式再试
+        if (provider.official) throw err;
+        ids = await openaiList(`${provider.baseURL}/v1`);
+      }
+    }
+    if (!ids.length) return { ok: false, message: "接口没有返回任何模型，可以直接手动填写模型名称。" };
+    return { ok: true, models: sortModels(ids), message: `获取到 ${ids.length} 个模型。` };
+  } catch (err) {
+    return { ok: false, message: `获取模型列表失败：${describeError(err)} 可以直接手动填写模型名称。` };
+  }
+}
+
+/** Claude 模型排在前面（保持接口返回的顺序，官方接口是新模型在前），其余按名称排序 */
+function sortModels(ids) {
+  const claude = ids.filter((id) => /^claude-/.test(id));
+  const others = ids.filter((id) => !/^claude-/.test(id)).sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  return [...claude, ...others];
 }
 
 /** 测试当前配置能否连通。 */
