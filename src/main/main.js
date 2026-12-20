@@ -1,13 +1,13 @@
 // Electron 主进程：创建停靠在屏幕右侧的侧边栏窗口、托盘图标、全局快捷键，
 // 监听剪贴板，并在这里调用 Claude API（API key 不进入界面层）。
-import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog } from "electron";
+import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog, crashReporter } from "electron";
 import path from "node:path";
 import { ClipboardWatcher } from "./clipboard-watcher.js";
 import { getPublicSettings, getActiveProvider, saveSettings, getAccount, setAccount, LANGUAGES } from "./settings-store.js";
 import { startStream, testProvider, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
-import { startHeartbeat, handleExistingInstance } from "./instance-guard.js";
+import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
 
 const SIDEBAR_WIDTH = 420;
@@ -363,8 +363,25 @@ function registerIpc() {
 
 // ---------- 启动 ----------
 
+// 侧边栏只有文字界面，用不上显卡加速。在 Windows 上关掉它，避开部分显卡驱动/系统版本导致的启动卡死。
+if (process.platform === "win32" && !process.env.AI_SIDEBAR_KEEP_GPU) app.disableHardwareAcceleration();
+
+// 崩溃时只在本机保存记录（不上传），方便排查
+try {
+  crashReporter.start({ uploadToServer: false });
+} catch {
+  /* 不影响启动 */
+}
+
 // 只运行一个实例。拿不到锁时：已有实例健康就交给它显示窗口；没响应就由本次启动接管（见 instance-guard.js）
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = process.env.AI_SIDEBAR_TEST_NO_LOCK ? false : app.requestSingleInstanceLock();
+log(`进程开始 v${app.getVersion()}`, {
+  pid: process.pid,
+  gotLock,
+  os: `${process.platform} ${process.getSystemVersion?.() ?? ""}`,
+  electron: process.versions.electron,
+  exe: process.execPath,
+});
 if (gotLock || handleExistingInstance() === "takeover") {
   startApp();
 } else {
@@ -372,7 +389,12 @@ if (gotLock || handleExistingInstance() === "takeover") {
 }
 
 function startApp() {
-  startHeartbeat(() => app.isReady() && showWindow());
+  markStarting();
+  // 如果迟迟没有完成启动，在日志里留下记录
+  setTimeout(() => {
+    if (!app.isReady()) log("[错误] 启动 15 秒后仍未就绪（Electron 没有完成初始化）");
+    else if (!win) log("[错误] 启动 15 秒后仍没有窗口");
+  }, 15000);
 
   // 再次双击图标时，已经在运行的那个实例负责把窗口显示出来
   app.on("second-instance", () => {
@@ -381,7 +403,14 @@ function startApp() {
   });
 
   app.whenReady().then(() => {
-    log(`启动 v${app.getVersion()}`, { platform: process.platform, arch: process.arch, electron: process.versions.electron, packaged: app.isPackaged });
+    log(`启动 v${app.getVersion()}`, {
+      platform: process.platform,
+      arch: process.arch,
+      electron: process.versions.electron,
+      packaged: app.isPackaged,
+      gpu: app.isHardwareAccelerationEnabled(),
+      crashDumps: app.getPath("crashDumps"),
+    });
     // 每一步单独保护：托盘、快捷键这类“锦上添花”的功能失败了，也不能影响窗口显示
     const step = (name, fn) => {
       try {
@@ -401,6 +430,8 @@ function startApp() {
       app.quit();
       return;
     }
+    // 窗口建好后才开始响应其他程序的“显示窗口”请求，这样卡在半路的实例不会被当成健康的
+    step("开始值班", () => startHeartbeat(() => showWindow()));
     step("创建托盘图标", createTray);
     step("开始监听剪贴板", () => getPublicSettings().watchClipboard && watcher.start());
     step("注册快捷键", () => {
