@@ -8,8 +8,9 @@ export class ClipboardWatcher {
    * @param {(text: string) => void} onChange
    * @param {number} intervalMs
    */
-  constructor(onChange, intervalMs = 500) {
+  constructor(onChange, intervalMs = 500, onReady = () => {}) {
     this.onChange = onChange;
+    this.onReady = onReady; // 记录下初始内容、真正开始监听时调用
     this.intervalMs = intervalMs;
     this.timer = null;
     this.last = null;
@@ -55,6 +56,7 @@ export class ClipboardWatcher {
       const text = await this.read();
       if (this.last === null) {
         this.last = text;
+        this.onReady();
         return;
       }
       if (text === this.last) return;
