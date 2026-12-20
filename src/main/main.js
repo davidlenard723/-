@@ -8,13 +8,15 @@ import { startStream, testProvider, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
+import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervisor.js";
 import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
 
 const SIDEBAR_WIDTH = 420;
 const TOGGLE_SHORTCUT = "CommandOrControl+Shift+Y";
 
-// 测试时可以指定独立的数据目录
-if (process.env.AI_SIDEBAR_USER_DATA) app.setPath("userData", process.env.AI_SIDEBAR_USER_DATA);
+// 数据目录用纯英文名（默认会用中文的产品名）。Windows 上路径里有中文时，Electron/Chromium 的部分组件会在启动阶段崩溃。
+// 测试时可以指定独立的数据目录。
+app.setPath("userData", process.env.AI_SIDEBAR_USER_DATA || path.join(app.getPath("appData"), "ai-sidebar"));
 
 // 任何未处理的错误都写进日志，并提示用户，避免“进程在后台、界面却打不开”
 let errorShown = false;
@@ -91,7 +93,10 @@ function createWindow() {
     win.focus();
   };
   win.once("ready-to-show", () => showFirst("ready-to-show"));
-  win.webContents.once("did-finish-load", () => showFirst("did-finish-load"));
+  win.webContents.once("did-finish-load", () => {
+    showFirst("did-finish-load");
+    reportToLauncher("ready"); // 界面真的加载出来了，启动器可以放心退出
+  });
   setTimeout(() => showFirst("超时兜底"), 3000);
 
   win.webContents.on("did-fail-load", (_e, code, desc, url) => log("[错误] 页面加载失败", { code, desc, url }));
@@ -363,29 +368,50 @@ function registerIpc() {
 
 // ---------- 启动 ----------
 
-// 侧边栏只有文字界面，用不上显卡加速。在 Windows 上关掉它，避开部分显卡驱动/系统版本导致的启动卡死。
-if (process.platform === "win32" && !process.env.AI_SIDEBAR_KEEP_GPU) app.disableHardwareAcceleration();
-
-// 崩溃时只在本机保存记录（不上传），方便排查
-try {
-  crashReporter.start({ uploadToServer: false });
-} catch {
-  /* 不影响启动 */
+// 打包后的程序双击时先作为“启动器”运行：把真正的侧边栏作为子进程启动，
+// 子进程在初始化完成前崩溃或卡住时，自动换更保守的启动参数重试（见 supervisor.js）。
+if (runAsLauncher()) {
+  app.exit(0);
+} else {
+  boot();
 }
 
-// 只运行一个实例。拿不到锁时：已有实例健康就交给它显示窗口；没响应就由本次启动接管（见 instance-guard.js）
-const gotLock = process.env.AI_SIDEBAR_TEST_NO_LOCK ? false : app.requestSingleInstanceLock();
-log(`进程开始 v${app.getVersion()}`, {
-  pid: process.pid,
-  gotLock,
-  os: `${process.platform} ${process.getSystemVersion?.() ?? ""}`,
-  electron: process.versions.electron,
-  exe: process.execPath,
-});
-if (gotLock || handleExistingInstance() === "takeover") {
-  startApp();
-} else {
-  app.exit(0);
+function boot() {
+  // 测试用：模拟“在某些电脑上 Electron 初始化前崩溃”
+  const crashBelow = Number(process.env.AI_SIDEBAR_TEST_CRASH_BELOW_LEVEL || 0);
+  if (crashBelow && launchLevel() < crashBelow) {
+    log(`测试：模拟启动崩溃（第 ${launchLevel()} 档）`);
+    process.crash();
+  }
+
+  // 侧边栏只有文字界面，用不上显卡加速。在 Windows 上关掉它，避开部分显卡驱动/系统版本导致的启动卡死。
+  if (process.platform === "win32" && !process.env.AI_SIDEBAR_KEEP_GPU) app.disableHardwareAcceleration();
+
+  // 崩溃时只在本机保存记录（不上传），方便排查。安全模式下不启动，少一个可能出问题的进程。
+  if (launchLevel() === 0) {
+    try {
+      crashReporter.start({ uploadToServer: false });
+    } catch {
+      /* 不影响启动 */
+    }
+  }
+
+  // 只运行一个实例。拿不到锁时：已有实例健康就交给它显示窗口；没响应就由本次启动接管（见 instance-guard.js）
+  const gotLock = process.env.AI_SIDEBAR_TEST_NO_LOCK ? false : app.requestSingleInstanceLock();
+  log(`进程开始 v${app.getVersion()}`, {
+    pid: process.pid,
+    gotLock,
+    mode: LEVELS[launchLevel()]?.name,
+    os: `${process.platform} ${process.getSystemVersion?.() ?? ""}`,
+    electron: process.versions.electron,
+    exe: process.execPath,
+  });
+  if (gotLock || handleExistingInstance() === "takeover") {
+    startApp();
+  } else {
+    reportToLauncher("handed-off");
+    app.exit(0);
+  }
 }
 
 function startApp() {
@@ -425,6 +451,7 @@ function startApp() {
       createWindow();
     } catch (err) {
       log("[错误] 创建窗口失败", err);
+      reportToLauncher("failed");
       dialog.showErrorBox("AI 侧边栏无法启动", `创建窗口失败：${err.message}\n\n日志文件夹：${logDir()}`);
       quitting = true;
       app.quit();

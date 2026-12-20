@@ -1,5 +1,5 @@
 // 简单的日志：写到 应用数据目录/logs/main.log，方便排查“打不开”等问题。
-// Windows: %APPDATA%\AI 侧边栏\logs\main.log    macOS: ~/Library/Application Support/AI 侧边栏/logs/main.log
+// Windows: %APPDATA%\ai-sidebar\logs\main.log    macOS: ~/Library/Application Support/ai-sidebar/logs/main.log
 import { app } from "electron";
 import { appendFileSync, mkdirSync, statSync, renameSync } from "node:fs";
 import path from "node:path";

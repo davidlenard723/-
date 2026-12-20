@@ -34,6 +34,7 @@ macOS 安装包不会自动打包：在 **Actions → 测试与打包 → Run wo
 
 > 安装包没有做代码签名：
 > - Windows 首次运行如果出现“Windows 已保护你的电脑”，点「更多信息」→「仍要运行」。
+> - Windows 安装包是一键安装：自动装到 `%LOCALAPPDATA%\Programs\ai-sidebar`（路径里没有中文，避免 Electron 在中文路径下启动崩溃），装完自动打开，并在桌面创建“AI 侧边栏”快捷方式。
 > - macOS 首次打开如果提示“无法验证开发者”，在“访达”里右键应用 →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
 > - macOS 如果提示“已损坏，无法打开”，在“终端”里运行 `xattr -cr "/Applications/AI 侧边栏.app"` 后再打开。
 > - 苹果芯片（M 系列）的 Mac 下载 `arm64` 版本，Intel 芯片的 Mac 下载 `x64` 版本。
@@ -87,12 +88,15 @@ npm run dist       # 在本机打包安装包（输出到 release/）
 
 ## 打不开怎么办
 
+软件自带启动守护：如果在你的电脑上正常模式启动失败（比如显卡驱动、预览版 Windows、安全软件导致崩溃），
+会自动换安全模式（关闭显卡加速、沙箱等）重新打开，并记住能用的那一档。所以一般双击一次就能打开。
+
 1. 先看任务栏右下角托盘（点 `^` 展开隐藏的图标）里有没有 AI 侧边栏的图标，点它或按 `Ctrl + Shift + Y` 打开侧边栏。
 2. 如果还是没反应：打开任务管理器，结束所有“AI 侧边栏”进程，再双击桌面图标。如果结束时提示“拒绝访问”，重启电脑即可。
    （新版本发现后台有卡住、没启动完成或不回应的进程时，会自动接管并显示窗口。）
 3. 仍然不行，请把日志文件发给开发者：
-   - Windows：在资源管理器地址栏输入 `%APPDATA%\AI 侧边栏\logs`，里面的 `main.log`
-   - macOS：`~/Library/Application Support/AI 侧边栏/logs/main.log`
+   - Windows：在资源管理器地址栏输入 `%APPDATA%\ai-sidebar\logs`（0.1.0 早期版本在 `%APPDATA%\AI 侧边栏\logs`），里面的 `main.log`
+   - macOS：`~/Library/Application Support/ai-sidebar/logs/main.log`
    - 也可以在托盘菜单或设置页点「打开日志文件夹」。
 4. Windows 上还可以运行诊断脚本 `scripts/diagnose.ps1`：右键 →「使用 PowerShell 运行」，完成后把桌面上的 `aisb-diag.txt` 发给开发者。
    脚本只读取信息，并从命令行启动一次软件、收集 Chromium 自身的日志。
