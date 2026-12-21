@@ -20,6 +20,12 @@ contextBridge.exposeInMainWorld("sidebar", {
   ask: (action, text) => ipcRenderer.invoke("ai:ask", { action, text }),
   stop: () => ipcRenderer.invoke("ai:stop"),
   reset: () => ipcRenderer.invoke("ai:reset"),
+  restore: (turns) => ipcRenderer.invoke("ai:restore", turns),
+
+  listPages: () => ipcRenderer.invoke("history:list"),
+  savePage: (page) => ipcRenderer.invoke("history:save", page),
+  deletePage: (id) => ipcRenderer.invoke("history:delete", id),
+  clearPages: () => ipcRenderer.invoke("history:clear"),
 
   copy: (text) => ipcRenderer.invoke("clipboard:write", text),
   setWatching: (on) => ipcRenderer.invoke("clipboard:set-watching", on),

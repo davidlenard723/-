@@ -26,8 +26,14 @@ let defaultShortcuts = {};
 let shortcutDraft = {}; // 设置页里正在编辑的快捷键
 const clipHistory = []; // 最近复制的内容（只在内存里，关闭应用即清空）
 
+// 历史页面：每次点「新对话」之前的整页内容算一个页面，保存在本机。
+// page = { id, createdAt, updatedAt, items: [...] }，items 依次是：
+//   { t: "user", tag, action, text } | { t: "ai", text, model, truncated, error } | { t: "divider" } | { t: "notice", text } | { t: "error", text }
+let pages = [];
+let page = null; // 当前页面；还没有任何消息时为 null
+
 // 每个请求 id 对应的结果卡片和已收到的文字
-const replies = new Map(); // id -> { el, text, frame }
+const replies = new Map(); // id -> { el, text, frame, item, page }
 const earlyDeltas = new Map(); // 在拿到 id 之前就到达的文字（极少见，做个保险）
 
 // ---------- 初始化 ----------
@@ -49,6 +55,7 @@ async function init() {
   renderState();
   bindEvents();
   showView(loginEnabled && !account ? "login" : "main");
+  await loadPages();
 }
 
 function showView(name) {
@@ -138,7 +145,18 @@ function bindEvents() {
 
   $("btn-history").addEventListener("click", (e) => {
     e.stopPropagation();
-    $("history").classList.toggle("hidden");
+    const open = $("history").classList.toggle("hidden") === false;
+    if (open) {
+      switchTab("pages");
+      renderPageList();
+    }
+  });
+  document.querySelectorAll(".popover-tabs .tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
+  $("btn-pages-clear").addEventListener("click", async () => {
+    if (!confirm("确定清空全部历史页面吗？清空后无法恢复。")) return;
+    pages = await api.clearPages();
+    if (page) clearOutput();
+    renderPageList();
   });
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".history-wrap")) $("history").classList.add("hidden");
@@ -186,6 +204,8 @@ function bindEvents() {
     await api.logout();
     account = null;
     clearOutput();
+    pages = [];
+    renderPageList();
     showView("login");
   });
 
@@ -208,8 +228,14 @@ function bindEvents() {
   api.onNotice(({ id, message }) => {
     const r = replies.get(id);
     const n = el("div", "msg notice", message);
-    if (r) r.el.before(n);
-    else $("output").appendChild(n);
+    if (r) {
+      r.el.before(n);
+      const i = r.page.items.indexOf(r.item);
+      r.page.items.splice(i >= 0 ? i : r.page.items.length, 0, { t: "notice", text: message });
+    } else {
+      $("output").appendChild(n);
+      record({ t: "notice", text: message });
+    }
   });
   api.onOpenSettings(() => {
     if (!(loginEnabled && !account)) openSettings();
@@ -267,8 +293,7 @@ function addHistory(text, at) {
     });
     list.appendChild(li);
   }
-  $("history-count").textContent = clipHistory.length;
-  $("history-count").classList.toggle("hidden", clipHistory.length === 0);
+  $("clip-count").textContent = clipHistory.length ? `(${clipHistory.length})` : "";
   $("history-empty").classList.toggle("hidden", clipHistory.length > 0);
 }
 
@@ -293,6 +318,7 @@ async function runAction(action) {
   }
   startDivider();
   addUserMessage(ACTION_LABEL[action], text);
+  record({ t: "user", tag: ACTION_LABEL[action], action, text });
   await ask(action, text);
 }
 
@@ -306,26 +332,51 @@ async function sendFollowup() {
   $("followup").value = "";
   autoGrow();
   addUserMessage(null, text);
+  record({ t: "user", tag: null, action: "chat", text });
   await ask("chat", text);
+}
+
+function assistantEl(model) {
+  const replyEl = el("div", "msg assistant");
+  const head = el("div", "head");
+  head.appendChild(el("span", "avatar", "AI"));
+  head.appendChild(el("span", "name", "AI 侧边栏"));
+  head.appendChild(el("span", "badge model", model));
+  replyEl.appendChild(head);
+  replyEl.appendChild(el("div", "body"));
+  return replyEl;
+}
+
+// 回答下方的“复制”按钮和截断提示
+function addReplyMeta(replyEl, text, truncated) {
+  const meta = el("div", "meta");
+  const copyBtn = el("button", "ghost");
+  copyBtn.appendChild(icon("i-copy"));
+  const copyText = el("span", "", "复制");
+  copyBtn.appendChild(copyText);
+  copyBtn.addEventListener("click", async () => {
+    await api.copy(text);
+    copyText.textContent = "已复制";
+    setTimeout(() => (copyText.textContent = "复制"), 1200);
+  });
+  meta.appendChild(copyBtn);
+  if (truncated) meta.appendChild(el("span", "", "回答太长被截断了，可以追问“继续”。"));
+  replyEl.appendChild(meta);
 }
 
 async function ask(action, text) {
   $("empty-tip").classList.add("hidden");
-  const replyEl = el("div", "msg assistant streaming");
-  const head = el("div", "head");
-  head.appendChild(el("span", "avatar", "AI"));
-  head.appendChild(el("span", "name", "AI 侧边栏"));
-  head.appendChild(el("span", "badge model", settings.model));
-  replyEl.appendChild(head);
-  const body = el("div", "body");
-  body.appendChild(el("span", "typing"));
-  replyEl.appendChild(body);
+  const replyEl = assistantEl(settings.model);
+  replyEl.classList.add("streaming");
+  replyEl.querySelector(".body").appendChild(el("span", "typing"));
   $("output").appendChild(replyEl);
   scrollToBottom(true);
   setBusy(true);
+  const item = { t: "ai", text: "", model: settings.model };
+  const itemPage = record(item, false); // 回答完成后再保存
 
   const id = await api.ask(action, text);
-  replies.set(id, { el: replyEl, text: "", frame: 0 });
+  replies.set(id, { el: replyEl, text: "", frame: 0, item, page: itemPage });
   if (earlyDeltas.has(id)) {
     appendDelta(id, earlyDeltas.get(id));
     earlyDeltas.delete(id);
@@ -357,21 +408,10 @@ function onDone({ id, truncated, servedBy }) {
   r.el.querySelector(".body").innerHTML = renderMarkdown(r.text);
   r.el.classList.remove("streaming");
   if (servedBy) r.el.querySelector(".badge.model").textContent = servedBy;
+  addReplyMeta(r.el, r.text, truncated);
 
-  const meta = el("div", "meta");
-  const copyBtn = el("button", "ghost");
-  copyBtn.appendChild(icon("i-copy"));
-  const copyText = el("span", "", "复制");
-  copyBtn.appendChild(copyText);
-  copyBtn.addEventListener("click", async () => {
-    await api.copy(r.text);
-    copyText.textContent = "已复制";
-    setTimeout(() => (copyText.textContent = "复制"), 1200);
-  });
-  meta.appendChild(copyBtn);
-  if (truncated) meta.appendChild(el("span", "", "回答太长被截断了，可以追问“继续”。"));
-  r.el.appendChild(meta);
-
+  Object.assign(r.item, { text: r.text, truncated: Boolean(truncated) }, servedBy ? { model: servedBy } : {});
+  persist(r.page);
   finishRequest(id);
 }
 
@@ -379,6 +419,12 @@ function onError({ id, message, needKey, cancelled }) {
   const r = replies.get(id);
   if (r) {
     cancelAnimationFrame(r.frame);
+    if (cancelled) {
+      const i = r.page.items.indexOf(r.item);
+      if (i >= 0) r.page.items.splice(i, 1);
+    }
+    else Object.assign(r.item, { text: r.text, error: message });
+    persist(r.page);
     if (cancelled) {
       r.el.remove();
     } else {
@@ -393,6 +439,7 @@ function onError({ id, message, needKey, cancelled }) {
     }
   } else if (!cancelled) {
     $("output").appendChild(el("div", "msg error", message));
+    record({ t: "error", text: message });
   }
   if (needKey) {
     settings.hasApiKey = false;
@@ -437,14 +484,160 @@ function addUserMessage(tag, text) {
 
 function startDivider() {
   const hasMessages = $("output").querySelector(".msg");
-  if (hasMessages) $("output").appendChild(el("div", "divider", "新任务"));
+  if (hasMessages) {
+    $("output").appendChild(el("div", "divider", "新任务"));
+    record({ t: "divider" }, false);
+  }
 }
 
+function clearView() {
+  $("output").querySelectorAll(".msg, .divider").forEach((n) => n.remove());
+  $("empty-tip").classList.remove("hidden");
+}
+
+// 新对话：当前页面已经保存在历史里，界面换成一张空白页
 function clearOutput() {
   if (busy) api.stop();
   api.reset();
-  $("output").querySelectorAll(".msg, .divider").forEach((n) => n.remove());
-  $("empty-tip").classList.remove("hidden");
+  page = null;
+  clearView();
+}
+
+// ---------- 历史页面 ----------
+
+async function loadPages() {
+  try {
+    pages = await api.listPages();
+  } catch {
+    pages = [];
+  }
+  renderPageList();
+}
+
+/** 把一条消息记到当前页面（没有页面就新建一页）。返回所在页面。 */
+function record(item, save = true) {
+  if (!page) {
+    const now = Date.now();
+    page = { id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, createdAt: now, updatedAt: now, items: [] };
+  }
+  page.items.push(item);
+  if (save) persist(page);
+  return page;
+}
+
+function persist(p) {
+  p.updatedAt = Date.now();
+  // 还在生成中的回答先不存（完成或出错时会再保存一次）
+  const items = p.items.filter((it) => !(it.t === "ai" && !it.text && !it.error));
+  if (!items.some((it) => it.t === "user")) return;
+  const snapshot = { ...p, items };
+  pages = [snapshot, ...pages.filter((x) => x.id !== p.id)];
+  api.savePage(snapshot).catch(() => {});
+  if (!$("history").classList.contains("hidden")) renderPageList();
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".popover-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  $("tab-pages").classList.toggle("hidden", name !== "pages");
+  $("tab-clips").classList.toggle("hidden", name !== "clips");
+}
+
+function pageTitle(p) {
+  const first = p.items.find((it) => it.t === "user");
+  return { tag: first?.tag ?? "", text: (first?.text ?? "").replace(/\s+/g, " ").slice(0, 80) };
+}
+
+function dayLabel(ts) {
+  const d = new Date(ts);
+  const today = new Date();
+  const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(today) - start(d)) / 86400000);
+  if (diff === 0) return "今天";
+  if (diff === 1) return "昨天";
+  if (d.getFullYear() === today.getFullYear()) return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+function renderPageList() {
+  const list = $("page-list");
+  list.innerHTML = "";
+  let lastDay = "";
+  for (const p of pages) {
+    const day = dayLabel(p.updatedAt);
+    if (day !== lastDay) {
+      list.appendChild(el("li", "page-group", day));
+      lastDay = day;
+    }
+    const { tag, text } = pageTitle(p);
+    const tasks = p.items.filter((it) => it.t === "user").length;
+    const li = el("li", "page" + (page && p.id === page.id ? " current" : ""));
+    li.dataset.id = p.id;
+    const title = el("div", "title");
+    if (tag) title.appendChild(el("span", "tag", tag));
+    title.appendChild(document.createTextNode(text || "（空白）"));
+    li.appendChild(title);
+    const sub = `${formatTime(p.updatedAt)} · ${tasks} 条提问` + (page && p.id === page.id ? " · 当前页面" : "");
+    li.appendChild(el("div", "sub", sub));
+    li.title = text;
+    const del = el("button", "icon-btn small del");
+    del.title = "删除这个页面";
+    del.appendChild(icon("i-trash"));
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      pages = await api.deletePage(p.id);
+      if (page && page.id === p.id) clearOutput();
+      renderPageList();
+    });
+    li.appendChild(del);
+    li.addEventListener("click", () => openPage(p.id));
+    list.appendChild(li);
+  }
+  $("pages-empty").classList.toggle("hidden", pages.length > 0);
+  $("btn-pages-clear").classList.toggle("hidden", pages.length === 0);
+}
+
+/** 打开一个历史页面：整页内容原样显示，可以接着追问。 */
+function openPage(id) {
+  $("history").classList.add("hidden");
+  if (page && page.id === id) return;
+  const p = pages.find((x) => x.id === id);
+  if (!p) return;
+  if (busy) api.stop();
+  // 页面对象复制一份，之后在这一页上的新消息会更新同一条历史
+  page = { ...p, items: p.items.map((it) => ({ ...it })) };
+  clearView();
+  for (const it of page.items) {
+    if (it.t === "user") addUserMessage(it.tag, it.text);
+    else if (it.t === "divider") $("output").appendChild(el("div", "divider", "新任务"));
+    else if (it.t === "notice") $("output").appendChild(el("div", "msg notice", it.text));
+    else if (it.t === "error") $("output").appendChild(el("div", "msg error", it.text));
+    else if (it.t === "ai") {
+      const replyEl = assistantEl(it.model ?? "");
+      const body = replyEl.querySelector(".body");
+      if (it.text) {
+        body.innerHTML = renderMarkdown(it.text);
+        if (it.error) replyEl.appendChild(el("div", "meta", it.error));
+        else addReplyMeta(replyEl, it.text, it.truncated);
+      } else {
+        replyEl.classList.add("error");
+        body.textContent = it.error ?? "";
+      }
+      $("output").appendChild(replyEl);
+    }
+  }
+  $("empty-tip").classList.toggle("hidden", page.items.length > 0);
+  $("output").scrollTop = $("output").scrollHeight;
+
+  // 追问接着这一页最后一个任务继续：把最后一个翻译/总结/解释任务开始之后的问答交给主进程
+  const turns = [];
+  for (let i = 0; i < page.items.length; i++) {
+    const it = page.items[i];
+    if (it.t !== "user") continue;
+    if (it.action !== "chat") turns.length = 0;
+    const reply = page.items.slice(i + 1).find((x) => x.t === "ai" || x.t === "user");
+    if (reply?.t === "ai" && reply.text && !reply.error) turns.push({ action: it.action, text: it.text, reply: reply.text });
+  }
+  api.restore(turns);
 }
 
 function isNearBottom() {
@@ -470,6 +663,7 @@ async function login() {
     account = r.account;
     $("login-status").textContent = "";
     showView("main");
+    await loadPages(); // 每个账号有自己的历史页面
   } else {
     $("login-status").textContent = r.message;
   }

@@ -237,24 +237,14 @@ kbd {
 
 .toolbar { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; flex-shrink: 0; }
 .badge-wrap { position: relative; }
-#history-count {
-  position: absolute;
-  top: 0;
-  right: -2px;
-  font-size: 9px;
-  padding: 0 4px;
-  min-width: 14px;
-  text-align: center;
-  background: var(--accent);
-  color: #fff;
-}
 .history-wrap { position: relative; }
 .popover {
   position: absolute;
   bottom: 36px;
   left: 0;
-  width: 300px;
-  max-height: 320px;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  max-height: 420px;
   overflow: auto;
   background: var(--card);
   border: 1px solid var(--border);
@@ -270,6 +260,23 @@ kbd {
 .popover .time { color: var(--muted); flex-shrink: 0; }
 .popover .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popover .muted { padding: 4px 6px; margin: 0; }
+.popover-tabs { display: flex; gap: 4px; padding: 0 2px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.popover-tabs .tab { border: none; background: none; padding: 4px 10px; border-radius: 999px; font-size: 12.5px; color: var(--muted); }
+.popover-tabs .tab:hover { color: var(--accent); }
+.popover-tabs .tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.popover-tabs .tab .muted { padding: 0; font-weight: 400; }
+.page-group { font-size: 11.5px; color: var(--muted); padding: 8px 6px 2px; cursor: default; }
+.page-list li.page-group:hover { background: none; }
+.page-list li.page { flex-direction: column; gap: 2px; position: relative; padding-right: 28px; }
+.page-list li.page.current { background: var(--accent-soft); }
+.page-list .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.page-list .title .tag { color: var(--accent); margin-right: 4px; }
+.page-list .sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-list .del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); visibility: hidden; }
+.page-list li.page:hover .del { visibility: visible; }
+.page-list .del:hover { color: var(--danger); }
+#btn-pages-clear { font-size: 12px; margin: 6px 4px 2px; color: var(--muted); }
+#btn-pages-clear:hover { color: var(--danger); }
 
 /* 输入框 */
 .composer {

@@ -10,6 +10,7 @@ import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervisor.js";
 import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
+import { loadPages, savePage, deletePage, clearPages } from "./history-store.js";
 
 const SIDEBAR_WIDTH = 420;
 
@@ -403,6 +404,31 @@ function registerIpc() {
   ipcMain.handle("ai:stop", () => {
     active?.abort();
   });
+
+  // 打开历史页面后接着追问：用页面里最后一个任务的问答重建对话上下文（只有文字，不含思考块）
+  ipcMain.handle("ai:restore", (_e, turns) => {
+    active?.abort();
+    const lang = getPublicSettings().targetLang;
+    const restored = [];
+    for (const t of Array.isArray(turns) ? turns : []) {
+      if (typeof t?.text !== "string" || typeof t?.reply !== "string" || !t.reply) continue;
+      const action = ["translate", "summarize", "explain"].includes(t.action) ? t.action : "chat";
+      restored.push({ role: "user", content: buildUserContent(action, t.text, lang).content });
+      restored.push({ role: "assistant", content: t.reply });
+    }
+    taskQueue = taskQueue.then(() => {
+      conversation = restored;
+    });
+  });
+
+  // 历史页面（按账号分开保存）
+  const historyOwner = () => getAccount()?.email || "local";
+  ipcMain.handle("history:list", () => loadPages(historyOwner()));
+  ipcMain.handle("history:save", (_e, page) => {
+    savePage(historyOwner(), page);
+  });
+  ipcMain.handle("history:delete", (_e, id) => deletePage(historyOwner(), id));
+  ipcMain.handle("history:clear", () => clearPages(historyOwner()));
 
   ipcMain.handle("ai:reset", () => {
     active?.abort();

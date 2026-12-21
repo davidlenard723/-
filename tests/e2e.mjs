@@ -130,7 +130,7 @@ try {
   const copied = "Hello, world. This is a test.";
   await copyFromOtherApp(copied);
   await page.waitForFunction((t) => document.querySelector("#source").value === t, copied, { timeout: 10000 });
-  assert.equal(await page.textContent("#history-count"), "1");
+  assert.equal(await page.locator("#history-list li").count(), 1);
   console.log("✓ 复制的文字自动出现在侧边栏");
 
   // 2. 点“翻译” → 流式显示结果
@@ -165,7 +165,7 @@ try {
   await page.waitForTimeout(1200);
   const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
   assert.match(clip, /你好，世界/);
-  assert.equal(await page.textContent("#history-count"), "1");
+  assert.equal(await page.locator("#history-list li").count(), 1);
   console.log("✓ 复制结果到剪贴板，且不会重复显示");
 
   // 5. 暂停监听后复制不再显示
@@ -221,6 +221,46 @@ try {
   assert.equal(requests[3].body.messages.length, 1, "新任务应开启新对话");
   console.log("✓ 复制后自动翻译");
 
+  // 7b. 历史按页面保存：新对话开一页；历史里能看到两页，点开旧页面整页恢复，并能接着追问
+  await page.click("#btn-new");
+  await page.waitForSelector("#empty-tip:not(.hidden)");
+  await page.fill("#followup", "Page two question");
+  await page.press("#followup", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+  assert.equal(requests.at(-1).body.messages.length, 1, "新对话不应带上上一页的内容");
+  await page.click("#btn-history");
+  await page.waitForSelector("#history:not(.hidden)");
+  assert.equal(await page.locator("#page-list li.page").count(), 2);
+  assert.match(await page.locator("#page-list li.page").first().textContent(), /Page two question/);
+  assert.match(await page.locator("#page-list li.page").first().getAttribute("class"), /current/);
+  const oldPage = page.locator("#page-list li.page").nth(1);
+  assert.match(await oldPage.textContent(), /翻译.*Hello, world/);
+  assert.match(await oldPage.textContent(), /4 条提问/);
+  if (process.env.SCREENSHOT_HISTORY) await page.screenshot({ path: process.env.SCREENSHOT_HISTORY });
+  await oldPage.click();
+  await page.waitForSelector("#history.hidden", { state: "attached" });
+  assert.equal(await page.locator(".msg.user").count(), 4, "整页的 4 次提问都应恢复");
+  assert.equal(await page.locator(".msg.assistant .meta").count(), 4, "整页的 4 个回答都应恢复");
+  assert.equal(await page.locator(".divider").count(), 2);
+  assert.match(await page.locator(".msg.assistant .body").first().innerHTML(), /<strong>你好，世界。<\/strong>/);
+  const before7b = requests.length;
+  await page.fill("#followup", "继续这一页");
+  await page.press("#followup", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
+  const cont = requests[before7b].body.messages;
+  assert.equal(cont.length, 3, "追问应接着这一页最后一个任务");
+  assert.match(cont[0].content, /Auto translate me/);
+  assert.equal(cont[1].role, "assistant");
+  assert.equal(cont[2].content, "继续这一页");
+  const saved = JSON.parse(readFileSync(path.join(mainEnv.AI_SIDEBAR_USER_DATA, "history.json"), "utf8")).local;
+  assert.equal(saved.length, 2, "两个页面都保存到本机");
+  assert.equal(saved[0].items.filter((it) => it.t === "user").length, 5, "刚追问的页面排在最前，并保存了新的提问");
+  await page.click("#btn-history");
+  assert.match(await page.locator("#page-list li.page").first().getAttribute("class"), /current/);
+  await page.keyboard.press("Escape");
+  await page.click("#btn-new");
+  console.log("✓ 历史按页面保存，点开旧页面整页恢复并能接着追问");
+
   // 8. 切换到 OpenAI 兼容的第三方服务
   await page.click("#btn-settings");
   await page.selectOption("#set-provider", "openai-compatible");
@@ -230,8 +270,8 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the third party API");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
-  const oa = requests[4];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+  const oa = requests.at(-1);
   assert.ok(oa.openai, "应调用 OpenAI 兼容接口");
   assert.equal(oa.headers.authorization, "Bearer sk-third-party");
   assert.equal(oa.body.model, "test-model");
@@ -248,8 +288,8 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the relay");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 6, null, { timeout: 10000 });
-  const relay = requests[5];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 2, null, { timeout: 10000 });
+  const relay = requests.at(-1);
   assert.equal(relay.headers["x-api-key"], "sk-relay");
   assert.equal(relay.body.fallbacks, undefined);
   assert.equal(relay.body.output_config, undefined);
@@ -376,7 +416,7 @@ if (!failed) {
     await waitForLog(loginEnv.AI_SIDEBAR_USER_DATA, /剪贴板监听已就绪/);
     await copyFromOtherApp("before login");
     await page.waitForTimeout(1200);
-    assert.equal(await page.textContent("#history-count"), "0");
+    assert.equal(await page.locator("#history-list li").count(), 0);
 
     // 拦截“打开浏览器”，模拟用户在浏览器里登录完成后 Google 跳回本机
     await app2.evaluate(({ shell }) => {
