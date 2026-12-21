@@ -256,6 +256,82 @@ try {
   assert.equal(relay.headers["anthropic-beta"], undefined);
   console.log("✓ Anthropic 兼容的第三方中转可用");
 
+  // 9b. 字体和字号：设置页实时预览，返回时还原，保存后生效；主界面可用 Ctrl + = / - / 0 快速调整
+  {
+    const rootStyle = () =>
+      page.evaluate(() => ({
+        size: getComputedStyle(document.documentElement).fontSize,
+        font: getComputedStyle(document.documentElement).getPropertyValue("--font-ui"),
+        body: getComputedStyle(document.querySelector(".msg.assistant .body")).fontSize,
+      }));
+    const settingsFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json");
+    const saved = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+    const waitSize = (px) =>
+      page.waitForFunction((v) => getComputedStyle(document.documentElement).fontSize === v, px, { timeout: 3000 });
+    assert.equal((await rootStyle()).size, "14px");
+    assert.equal((await rootStyle()).body, "14.5px");
+
+    await page.click("#btn-settings");
+    await page.waitForFunction(() => !/正在读取/.test(document.querySelector("#font-hint").textContent), null, { timeout: 5000 });
+    const fontCount = await page.locator("#set-font option").count();
+    console.log(`  字体选项 ${fontCount} 个；${await page.locator("#font-hint").textContent()}`);
+    await page.selectOption("#set-font", "KaiTi");
+    await page.locator("#set-fontsize").fill("18");
+    let st = await rootStyle();
+    assert.equal(st.size, "18px");
+    assert.match(st.font, /KaiTi/);
+    assert.ok(Math.abs(parseFloat(st.body) - (14.5 * 18) / 14) < 0.05, "对话文字应按比例放大");
+    await page.click("#btn-cancel");
+    st = await rootStyle();
+    assert.equal(st.size, "14px", "未保存就返回，应恢复原来的字号");
+    assert.doesNotMatch(st.font, /KaiTi/);
+
+    await page.click("#btn-settings");
+    await page.selectOption("#set-font", "KaiTi");
+    await page.click("#btn-font-larger");
+    await page.click("#btn-font-larger");
+    assert.match(await page.locator("#fontsize-value").textContent(), /^16/);
+    await page.click("#btn-save");
+    await page.waitForSelector("#view-main:not(.hidden)");
+    st = await rootStyle();
+    assert.equal(st.size, "16px");
+    assert.match(st.font, /KaiTi/);
+    assert.equal(saved().fontSize, 16);
+    assert.equal(saved().fontFamily, "KaiTi");
+    console.log("✓ 设置页可选字体、调字号，实时预览，保存后生效");
+
+    await page.click("#followup");
+    await page.keyboard.press("Control+Equal");
+    await page.keyboard.press("Control+Equal");
+    await waitSize("18px");
+    await page.waitForFunction(() => !document.querySelector("#toast").classList.contains("hidden"));
+    await page.keyboard.press("Control+Minus");
+    await waitSize("17px");
+    await page.waitForTimeout(700);
+    assert.equal(saved().fontSize, 17);
+    await page.mouse.move(150, 300);
+    await page.mouse.wheel(0, 100); // 没按 Ctrl：正常滚动，不改字号
+    assert.equal((await rootStyle()).size, "17px");
+    // 真实按键会先经过主进程（before-input-event），用 sendInputEvent 模拟这条路径
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.sendInputEvent({ type: "keyDown", keyCode: "=", modifiers: ["control"] }),
+    );
+    await waitSize("18px");
+    await page.keyboard.press("Control+Digit0");
+    await waitSize("14px");
+    const zoom = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
+    assert.equal(zoom, 1, "页面本身不应被缩放");
+    await page.waitForTimeout(700);
+    assert.equal(saved().fontSize, 14);
+    assert.equal(saved().fontFamily, "KaiTi", "快捷调整只改字号，不动字体");
+    console.log("✓ Ctrl + = / - / 0 快速调整字号并记住");
+
+    // 字号超出范围的异常值不会把界面弄坏
+    const bad = await page.evaluate(() => window.sidebar.saveSettings({ fontSize: 999, fontFamily: "" }));
+    assert.equal(bad.fontSize, 24);
+    await page.evaluate(() => window.sidebar.saveSettings({ fontSize: 14 }));
+  }
+
   // 10. 窗口被隐藏后，再次双击图标（启动第二个实例）应该把已有窗口显示出来
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
   const secondInstance = spawn(electronPath, ["--no-sandbox", "."], { env: mainEnv, stdio: "ignore" });

@@ -16,7 +16,28 @@ const SHORTCUT_LABELS = {
   explain: "解释剪贴板里的文字",
 };
 
+// 常用字体：value 是保存到设置里的名字，stack 是实际使用的字体（找不到时依次往后退）
+const FONT_PRESETS = [
+  { value: "", label: "系统默认" },
+  { value: "Microsoft YaHei", label: "微软雅黑", stack: '"Microsoft YaHei", "Microsoft YaHei UI", "PingFang SC", sans-serif' },
+  { value: "DengXian", label: "等线", stack: '"DengXian", "PingFang SC", sans-serif' },
+  { value: "SimHei", label: "黑体", stack: '"SimHei", "Heiti SC", "STHeiti", sans-serif' },
+  { value: "SimSun", label: "宋体", stack: '"SimSun", "NSimSun", "Songti SC", "STSong", serif' },
+  { value: "FangSong", label: "仿宋", stack: '"FangSong", "STFangsong", serif' },
+  { value: "KaiTi", label: "楷体", stack: '"KaiTi", "Kaiti SC", "STKaiti", serif' },
+  { value: "Source Han Sans SC", label: "思源黑体", stack: '"Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif' },
+  { value: "Source Han Serif SC", label: "思源宋体", stack: '"Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", serif' },
+  { value: "Segoe UI", label: "Segoe UI（英文）", stack: '"Segoe UI", "Microsoft YaHei", sans-serif' },
+  { value: "Arial", label: "Arial（英文）", stack: 'Arial, "Microsoft YaHei", sans-serif' },
+  { value: "Georgia", label: "Georgia（英文衬线）", stack: 'Georgia, "SimSun", serif' },
+  { value: "Consolas", label: "Consolas（等宽）", stack: 'Consolas, "Cascadia Mono", ui-monospace, "Microsoft YaHei", monospace' },
+];
+
 let settings = {};
+let fontSizeRange = [12, 24];
+let installedFonts = null; // 本机已安装字体（第一次打开设置时读取）
+let fontsFailed = false; // 读取失败时显示「重新读取」按钮
+let fontDraft = { fontFamily: "", fontSize: 14 }; // 设置页里正在调整的字体
 let account = null;
 let loginEnabled = false;
 let watching = true;
@@ -40,6 +61,8 @@ async function init() {
   loginEnabled = info.loginEnabled;
   platform = info.platform;
   defaultShortcuts = info.defaultShortcuts;
+  if (info.fontSizeRange) fontSizeRange = info.fontSizeRange;
+  applyAppearance(settings);
 
   fillSelect($("set-provider"), settings.providers.map((p) => [p.id, p.name]));
   fillSelect($("set-lang"), info.languages.map((l) => [l, l]));
@@ -174,6 +197,40 @@ function bindEvents() {
   $("set-model").addEventListener("input", () => renderModelList());
   $("set-provider").addEventListener("change", (e) => fillProviderForm(e.target.value, true));
   $("btn-logs").addEventListener("click", () => api.openLogs());
+  $("set-font").addEventListener("change", (e) => {
+    fontDraft.fontFamily = e.target.value;
+    renderFontForm();
+  });
+  $("set-fontsize").addEventListener("input", (e) => {
+    fontDraft.fontSize = Number(e.target.value);
+    renderFontForm();
+  });
+  $("btn-font-smaller").addEventListener("click", () => stepFontDraft(-1));
+  $("btn-font-larger").addEventListener("click", () => stepFontDraft(1));
+  $("btn-font-reload").addEventListener("click", () => loadInstalledFonts(true));
+  $("btn-font-reset").addEventListener("click", () => {
+    fontDraft = { fontFamily: "", fontSize: 14 };
+    renderFontForm();
+  });
+  api.onFontStep(quickFontStep);
+  // 正常情况下主进程会先拦截这几个组合键；这里兜底，保证页面收到时也能调整
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const step = { Equal: 1, NumpadAdd: 1, Minus: -1, NumpadSubtract: -1, Digit0: 0, Numpad0: 0 }[e.code];
+    if (step === undefined || e.target.classList?.contains("shortcut-input")) return;
+    e.preventDefault();
+    quickFontStep(step);
+  });
+  // Ctrl + 滚轮调整字号
+  window.addEventListener(
+    "wheel",
+    (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      if (e.deltaY) quickFontStep(e.deltaY < 0 ? 1 : -1);
+    },
+    { passive: false },
+  );
   $("btn-shortcut-reset").addEventListener("click", () => {
     shortcutDraft = { ...defaultShortcuts };
     renderShortcutList();
@@ -636,11 +693,15 @@ function openSettings() {
   $("set-sendkey").value = settings.sendKey;
   shortcutDraft = { ...settings.shortcuts };
   renderShortcutList();
+  fontDraft = { fontFamily: settings.fontFamily, fontSize: settings.fontSize };
+  renderFontForm();
+  loadInstalledFonts();
   $("save-result").textContent = "";
   showView("settings");
 }
 
 function closeSettings() {
+  applyAppearance(settings); // 没保存的字体预览恢复原样
   showView("main");
   renderState();
 }
@@ -655,7 +716,10 @@ async function saveSettingsForm() {
     openAtLogin: $("set-login").checked,
     sendKey: $("set-sendkey").value,
     shortcuts: shortcutDraft,
+    fontFamily: fontDraft.fontFamily,
+    fontSize: fontDraft.fontSize,
   });
+  applyAppearance(settings);
   // 这次改过、但注册不上的快捷键（没改动的不拦着保存）
   const bad = Object.entries(settings.shortcutStatus ?? {}).filter(
     ([name, s]) => (s === "conflict" || s === "invalid") && settings.shortcuts[name] !== before[name],
@@ -668,6 +732,123 @@ async function saveSettingsForm() {
   }
   $("save-result").textContent = "已保存 ✅";
   setTimeout(closeSettings, 500);
+}
+
+// ---------- 字体与字号 ----------
+
+function clampFontSize(n) {
+  const [min, max] = fontSizeRange;
+  return Math.min(max, Math.max(min, Math.round(Number(n) || 14)));
+}
+
+/** 字体名 → CSS font-family。常用字体带上备选；其他字体后面接上系统默认字体，缺字时不会变成方块。 */
+function fontStack(name) {
+  if (!name) return "var(--font-default)";
+  const preset = FONT_PRESETS.find((f) => f.value === name);
+  if (preset) return `${preset.stack}`;
+  return `"${name.replace(/["\\]/g, "")}", var(--font-default)`;
+}
+
+/** 把字体和字号应用到整个界面。 */
+function applyAppearance({ fontFamily, fontSize }) {
+  const root = document.documentElement;
+  root.style.setProperty("--font-ui", fontStack(fontFamily));
+  root.style.fontSize = `${clampFontSize(fontSize)}px`;
+}
+
+function renderFontForm() {
+  const select = $("set-font");
+  select.innerHTML = "";
+  const common = document.createElement("optgroup");
+  common.label = "常用字体";
+  for (const f of FONT_PRESETS) {
+    const o = el("option", "", f.label);
+    o.value = f.value;
+    if (f.stack) o.style.fontFamily = f.stack;
+    common.appendChild(o);
+  }
+  select.appendChild(common);
+  const presetNames = new Set(FONT_PRESETS.map((f) => f.value));
+  const others = (installedFonts ?? []).filter((n) => !presetNames.has(n));
+  // 保存过的字体如果不在列表里（比如还没读到本机字体），也要能显示出来
+  if (fontDraft.fontFamily && !presetNames.has(fontDraft.fontFamily) && !others.includes(fontDraft.fontFamily)) {
+    others.unshift(fontDraft.fontFamily);
+  }
+  if (others.length) {
+    const group = document.createElement("optgroup");
+    group.label = "本机已安装的字体";
+    for (const name of others) {
+      const o = el("option", "", name);
+      o.value = name;
+      group.appendChild(o);
+    }
+    select.appendChild(group);
+  }
+  select.value = fontDraft.fontFamily;
+  $("font-hint").textContent =
+    installedFonts === null ? "正在读取本机字体…" : installedFonts.length ? `本机共有 ${installedFonts.length} 种字体可选` : "";
+  $("btn-font-reload").classList.toggle("hidden", !fontsFailed);
+
+  const [min, max] = fontSizeRange;
+  const slider = $("set-fontsize");
+  slider.min = min;
+  slider.max = max;
+  slider.value = fontDraft.fontSize;
+  $("fontsize-value").textContent = `${fontDraft.fontSize}${fontDraft.fontSize === 14 ? "（默认）" : ""}`;
+  $("btn-font-smaller").disabled = fontDraft.fontSize <= min;
+  $("btn-font-larger").disabled = fontDraft.fontSize >= max;
+  applyAppearance(fontDraft); // 立即预览
+}
+
+function stepFontDraft(step) {
+  fontDraft.fontSize = step === 0 ? 14 : clampFontSize(fontDraft.fontSize + step);
+  renderFontForm();
+}
+
+/** 读取本机已安装的字体（Chromium 的 Local Font Access）。读不到就只显示常用字体。 */
+async function loadInstalledFonts(retry = false) {
+  if (installedFonts !== null && !retry) return;
+  fontsFailed = false;
+  try {
+    if (typeof window.queryLocalFonts !== "function") throw new Error("不支持");
+    const fonts = await window.queryLocalFonts();
+    installedFonts = [...new Set(fonts.map((f) => f.family).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+    fontsFailed = installedFonts.length === 0;
+  } catch (err) {
+    console.warn("读取本机字体失败", err);
+    installedFonts = [];
+    fontsFailed = true;
+  }
+  if (!$("view-settings").classList.contains("hidden")) renderFontForm();
+}
+
+let fontSaveTimer = 0;
+/** 快速调整字号（Ctrl + 滚轮 / Ctrl + = - 0）。在设置页里只改预览，在主界面直接保存。 */
+function quickFontStep(step) {
+  if (!$("view-settings").classList.contains("hidden")) {
+    stepFontDraft(step);
+    showToast(`字号 ${fontDraft.fontSize}`);
+    return;
+  }
+  const size = step === 0 ? 14 : clampFontSize(settings.fontSize + step);
+  showToast(`字号 ${size}${size === 14 ? "（默认）" : ""}`);
+  if (size === settings.fontSize) return;
+  settings.fontSize = size;
+  applyAppearance(settings);
+  clearTimeout(fontSaveTimer);
+  fontSaveTimer = setTimeout(async () => {
+    const saved = await api.saveSettings({ fontSize: settings.fontSize });
+    settings = { ...settings, fontSize: saved.fontSize };
+  }, 400);
+}
+
+let toastTimer = 0;
+function showToast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 1200);
 }
 
 // ---------- 小工具 ----------
