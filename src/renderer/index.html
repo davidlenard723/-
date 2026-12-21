@@ -16,6 +16,7 @@
       <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"/></symbol>
       <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
       <symbol id="i-translate" viewBox="0 0 24 24"><path d="M4 5h8M8 3v2M10 5c-1 4-3.5 7-6 8.5M6 9c1.2 2 3 3.6 5 4.5"/><path d="m13 21 4-9 4 9M14.5 18h5"/></symbol>
       <symbol id="i-summary" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m16 16 2 2 4-4"/></symbol>
       <symbol id="i-explain" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"/></symbol>
@@ -87,13 +88,23 @@
       </div>
 
       <div class="toolbar">
-        <button id="btn-new" class="icon-btn" title="新对话（清空结果）"><svg><use href="#i-plus"/></svg></button>
+        <button id="btn-new" class="icon-btn" title="新对话（当前页面会自动保存到历史）"><svg><use href="#i-plus"/></svg></button>
         <div class="history-wrap">
-          <button id="btn-history" class="icon-btn" title="最近复制"><svg><use href="#i-clock"/></svg><span id="history-count" class="badge hidden">0</span></button>
+          <button id="btn-history" class="icon-btn" title="历史页面"><svg><use href="#i-clock"/></svg></button>
           <div id="history" class="popover hidden">
-            <div class="popover-title">最近复制（点击填入）</div>
-            <ul id="history-list"></ul>
-            <p id="history-empty" class="muted">还没有复制过内容</p>
+            <div class="popover-tabs">
+              <button class="tab active" data-tab="pages">历史页面</button>
+              <button class="tab" data-tab="clips">复制记录 <span id="clip-count" class="muted"></span></button>
+            </div>
+            <div id="tab-pages">
+              <ul id="page-list" class="page-list"></ul>
+              <p id="pages-empty" class="muted">还没有历史页面。翻译、总结或提问后，整页对话会保存在这里。</p>
+              <button id="btn-pages-clear" class="link small hidden">清空全部历史</button>
+            </div>
+            <div id="tab-clips" class="hidden">
+              <ul id="history-list"></ul>
+              <p id="history-empty" class="muted">还没有复制过内容</p>
+            </div>
           </div>
         </div>
         <span class="spacer"></span>
@@ -198,6 +209,28 @@
         </div>
 
         <div class="card">
+          <h3>字体与字号</h3>
+          <label class="field">
+            <span>字体</span>
+            <select id="set-font"></select>
+            <small class="muted"><span id="font-hint"></span> <button id="btn-font-reload" class="link hidden">读取本机安装的其他字体</button></small>
+          </label>
+          <div class="field">
+            <span>字号 <b id="fontsize-value" class="fontsize-value"></b></span>
+            <div class="fontsize-row">
+              <button id="btn-font-smaller" class="icon-btn small-a" title="缩小">A</button>
+              <input id="set-fontsize" type="range" step="1" />
+              <button id="btn-font-larger" class="icon-btn large-a" title="放大">A</button>
+            </div>
+          </div>
+          <div id="font-preview" class="font-preview">
+            预览：复制任意软件里的文字，一键翻译、总结。<br />The quick brown fox jumps over the lazy dog. 0123456789
+          </div>
+          <p class="muted">改动会立即预览，点「保存」后生效。在侧边栏里也可以用 <kbd>Ctrl</kbd> + 滚轮，或 <kbd>Ctrl</kbd> + <kbd>=</kbd> / <kbd>-</kbd> 快速调整字号，<kbd>Ctrl</kbd> + <kbd>0</kbd> 恢复默认。</p>
+          <button id="btn-font-reset" class="link">恢复默认字体和字号</button>
+        </div>
+
+        <div class="card">
           <h3>常规</h3>
           <label class="check"><input id="set-popup" type="checkbox" /> 复制时自动弹出侧边栏</label>
           <label class="check"><input id="set-login" type="checkbox" /> 开机自动启动（启动后隐藏在托盘）</label>
@@ -211,6 +244,8 @@
         <span id="save-result" class="muted"></span>
       </div>
     </section>
+
+    <div id="toast" class="toast hidden"></div>
 
     <script src="app.js"></script>
   </body>

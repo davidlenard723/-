@@ -130,7 +130,7 @@ try {
   const copied = "Hello, world. This is a test.";
   await copyFromOtherApp(copied);
   await page.waitForFunction((t) => document.querySelector("#source").value === t, copied, { timeout: 10000 });
-  assert.equal(await page.textContent("#history-count"), "1");
+  assert.equal(await page.locator("#history-list li").count(), 1);
   console.log("✓ 复制的文字自动出现在侧边栏");
 
   // 2. 点“翻译” → 流式显示结果
@@ -165,7 +165,7 @@ try {
   await page.waitForTimeout(1200);
   const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
   assert.match(clip, /你好，世界/);
-  assert.equal(await page.textContent("#history-count"), "1");
+  assert.equal(await page.locator("#history-list li").count(), 1);
   console.log("✓ 复制结果到剪贴板，且不会重复显示");
 
   // 5. 暂停监听后复制不再显示
@@ -221,6 +221,46 @@ try {
   assert.equal(requests[3].body.messages.length, 1, "新任务应开启新对话");
   console.log("✓ 复制后自动翻译");
 
+  // 7b. 历史按页面保存：新对话开一页；历史里能看到两页，点开旧页面整页恢复，并能接着追问
+  await page.click("#btn-new");
+  await page.waitForSelector("#empty-tip:not(.hidden)");
+  await page.fill("#followup", "Page two question");
+  await page.press("#followup", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+  assert.equal(requests.at(-1).body.messages.length, 1, "新对话不应带上上一页的内容");
+  await page.click("#btn-history");
+  await page.waitForSelector("#history:not(.hidden)");
+  assert.equal(await page.locator("#page-list li.page").count(), 2);
+  assert.match(await page.locator("#page-list li.page").first().textContent(), /Page two question/);
+  assert.match(await page.locator("#page-list li.page").first().getAttribute("class"), /current/);
+  const oldPage = page.locator("#page-list li.page").nth(1);
+  assert.match(await oldPage.textContent(), /翻译.*Hello, world/);
+  assert.match(await oldPage.textContent(), /4 条提问/);
+  if (process.env.SCREENSHOT_HISTORY) await page.screenshot({ path: process.env.SCREENSHOT_HISTORY });
+  await oldPage.click();
+  await page.waitForSelector("#history.hidden", { state: "attached" });
+  assert.equal(await page.locator(".msg.user").count(), 4, "整页的 4 次提问都应恢复");
+  assert.equal(await page.locator(".msg.assistant .meta").count(), 4, "整页的 4 个回答都应恢复");
+  assert.equal(await page.locator(".divider").count(), 2);
+  assert.match(await page.locator(".msg.assistant .body").first().innerHTML(), /<strong>你好，世界。<\/strong>/);
+  const before7b = requests.length;
+  await page.fill("#followup", "继续这一页");
+  await page.press("#followup", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
+  const cont = requests[before7b].body.messages;
+  assert.equal(cont.length, 3, "追问应接着这一页最后一个任务");
+  assert.match(cont[0].content, /Auto translate me/);
+  assert.equal(cont[1].role, "assistant");
+  assert.equal(cont[2].content, "继续这一页");
+  const saved = JSON.parse(readFileSync(path.join(mainEnv.AI_SIDEBAR_USER_DATA, "history.json"), "utf8")).local;
+  assert.equal(saved.length, 2, "两个页面都保存到本机");
+  assert.equal(saved[0].items.filter((it) => it.t === "user").length, 5, "刚追问的页面排在最前，并保存了新的提问");
+  await page.click("#btn-history");
+  assert.match(await page.locator("#page-list li.page").first().getAttribute("class"), /current/);
+  await page.keyboard.press("Escape");
+  await page.click("#btn-new");
+  console.log("✓ 历史按页面保存，点开旧页面整页恢复并能接着追问");
+
   // 8. 切换到 OpenAI 兼容的第三方服务
   await page.click("#btn-settings");
   await page.selectOption("#set-provider", "openai-compatible");
@@ -230,8 +270,8 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the third party API");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
-  const oa = requests[4];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+  const oa = requests.at(-1);
   assert.ok(oa.openai, "应调用 OpenAI 兼容接口");
   assert.equal(oa.headers.authorization, "Bearer sk-third-party");
   assert.equal(oa.body.model, "test-model");
@@ -248,13 +288,89 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the relay");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 6, null, { timeout: 10000 });
-  const relay = requests[5];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 2, null, { timeout: 10000 });
+  const relay = requests.at(-1);
   assert.equal(relay.headers["x-api-key"], "sk-relay");
   assert.equal(relay.body.fallbacks, undefined);
   assert.equal(relay.body.output_config, undefined);
   assert.equal(relay.headers["anthropic-beta"], undefined);
   console.log("✓ Anthropic 兼容的第三方中转可用");
+
+  // 9b. 字体和字号：设置页实时预览，返回时还原，保存后生效；主界面可用 Ctrl + = / - / 0 快速调整
+  {
+    const rootStyle = () =>
+      page.evaluate(() => ({
+        size: getComputedStyle(document.documentElement).fontSize,
+        font: getComputedStyle(document.documentElement).getPropertyValue("--font-ui"),
+        body: getComputedStyle(document.querySelector(".msg.assistant .body")).fontSize,
+      }));
+    const settingsFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json");
+    const saved = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+    const waitSize = (px) =>
+      page.waitForFunction((v) => getComputedStyle(document.documentElement).fontSize === v, px, { timeout: 3000 });
+    assert.equal((await rootStyle()).size, "14px");
+    assert.equal((await rootStyle()).body, "14.5px");
+
+    await page.click("#btn-settings");
+    await page.waitForFunction(() => !/正在读取/.test(document.querySelector("#font-hint").textContent), null, { timeout: 5000 });
+    const fontCount = await page.locator("#set-font option").count();
+    console.log(`  字体选项 ${fontCount} 个；${await page.locator("#font-hint").textContent()}`);
+    await page.selectOption("#set-font", "KaiTi");
+    await page.locator("#set-fontsize").fill("18");
+    let st = await rootStyle();
+    assert.equal(st.size, "18px");
+    assert.match(st.font, /KaiTi/);
+    assert.ok(Math.abs(parseFloat(st.body) - (14.5 * 18) / 14) < 0.05, "对话文字应按比例放大");
+    await page.click("#btn-cancel");
+    st = await rootStyle();
+    assert.equal(st.size, "14px", "未保存就返回，应恢复原来的字号");
+    assert.doesNotMatch(st.font, /KaiTi/);
+
+    await page.click("#btn-settings");
+    await page.selectOption("#set-font", "KaiTi");
+    await page.click("#btn-font-larger");
+    await page.click("#btn-font-larger");
+    assert.match(await page.locator("#fontsize-value").textContent(), /^16/);
+    await page.click("#btn-save");
+    await page.waitForSelector("#view-main:not(.hidden)");
+    st = await rootStyle();
+    assert.equal(st.size, "16px");
+    assert.match(st.font, /KaiTi/);
+    assert.equal(saved().fontSize, 16);
+    assert.equal(saved().fontFamily, "KaiTi");
+    console.log("✓ 设置页可选字体、调字号，实时预览，保存后生效");
+
+    await page.click("#followup");
+    await page.keyboard.press("Control+Equal");
+    await page.keyboard.press("Control+Equal");
+    await waitSize("18px");
+    await page.waitForFunction(() => !document.querySelector("#toast").classList.contains("hidden"));
+    await page.keyboard.press("Control+Minus");
+    await waitSize("17px");
+    await page.waitForTimeout(700);
+    assert.equal(saved().fontSize, 17);
+    await page.mouse.move(150, 300);
+    await page.mouse.wheel(0, 100); // 没按 Ctrl：正常滚动，不改字号
+    assert.equal((await rootStyle()).size, "17px");
+    // 真实按键会先经过主进程（before-input-event），用 sendInputEvent 模拟这条路径
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.sendInputEvent({ type: "keyDown", keyCode: "=", modifiers: ["control"] }),
+    );
+    await waitSize("18px");
+    await page.keyboard.press("Control+Digit0");
+    await waitSize("14px");
+    const zoom = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
+    assert.equal(zoom, 1, "页面本身不应被缩放");
+    await page.waitForTimeout(700);
+    assert.equal(saved().fontSize, 14);
+    assert.equal(saved().fontFamily, "KaiTi", "快捷调整只改字号，不动字体");
+    console.log("✓ Ctrl + = / - / 0 快速调整字号并记住");
+
+    // 字号超出范围的异常值不会把界面弄坏
+    const bad = await page.evaluate(() => window.sidebar.saveSettings({ fontSize: 999, fontFamily: "" }));
+    assert.equal(bad.fontSize, 24);
+    await page.evaluate(() => window.sidebar.saveSettings({ fontSize: 14 }));
+  }
 
   // 10. 窗口被隐藏后，再次双击图标（启动第二个实例）应该把已有窗口显示出来
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
@@ -376,7 +492,7 @@ if (!failed) {
     await waitForLog(loginEnv.AI_SIDEBAR_USER_DATA, /剪贴板监听已就绪/);
     await copyFromOtherApp("before login");
     await page.waitForTimeout(1200);
-    assert.equal(await page.textContent("#history-count"), "0");
+    assert.equal(await page.locator("#history-list li").count(), 0);
 
     // 拦截“打开浏览器”，模拟用户在浏览器里登录完成后 Google 跳回本机
     await app2.evaluate(({ shell }) => {

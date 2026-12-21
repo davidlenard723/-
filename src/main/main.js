@@ -3,13 +3,14 @@
 import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog, crashReporter, clipboard } from "electron";
 import path from "node:path";
 import { ClipboardWatcher } from "./clipboard-watcher.js";
-import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS } from "./settings-store.js";
+import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS, FONT_SIZE_MIN, FONT_SIZE_MAX } from "./settings-store.js";
 import { startStream, testProvider, listModels, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervisor.js";
 import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
+import { loadPages, savePage, deletePage, clearPages } from "./history-store.js";
 
 const SIDEBAR_WIDTH = 420;
 
@@ -121,6 +122,17 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+
+  // Ctrl + = / Ctrl + - / Ctrl + 0 调整字号（代替 Chromium 自带的页面缩放，并会记住设置）
+  win.webContents.on("before-input-event", (e, input) => {
+    if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
+    const step = { "=": 1, "+": 1, "-": -1, _: -1, 0: 0 }[input.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    win.webContents.send("ui:font-step", step);
+  });
+  // 防止页面被意外缩放（字号统一由设置控制）
+  win.webContents.on("did-finish-load", () => win.webContents.setZoomFactor(1));
 }
 
 /** 显示侧边栏；窗口不存在（比如之前出错被关掉）就重新创建。 */
@@ -350,6 +362,7 @@ function registerIpc() {
     watching: watcher.running,
     platform: process.platform,
     defaultShortcuts: DEFAULT_SHORTCUTS,
+    fontSizeRange: [FONT_SIZE_MIN, FONT_SIZE_MAX],
     version: app.getVersion(),
   }));
 
@@ -403,6 +416,31 @@ function registerIpc() {
   ipcMain.handle("ai:stop", () => {
     active?.abort();
   });
+
+  // 打开历史页面后接着追问：用页面里最后一个任务的问答重建对话上下文（只有文字，不含思考块）
+  ipcMain.handle("ai:restore", (_e, turns) => {
+    active?.abort();
+    const lang = getPublicSettings().targetLang;
+    const restored = [];
+    for (const t of Array.isArray(turns) ? turns : []) {
+      if (typeof t?.text !== "string" || typeof t?.reply !== "string" || !t.reply) continue;
+      const action = ["translate", "summarize", "explain"].includes(t.action) ? t.action : "chat";
+      restored.push({ role: "user", content: buildUserContent(action, t.text, lang).content });
+      restored.push({ role: "assistant", content: t.reply });
+    }
+    taskQueue = taskQueue.then(() => {
+      conversation = restored;
+    });
+  });
+
+  // 历史页面（按账号分开保存）
+  const historyOwner = () => getAccount()?.email || "local";
+  ipcMain.handle("history:list", () => loadPages(historyOwner()));
+  ipcMain.handle("history:save", (_e, page) => {
+    savePage(historyOwner(), page);
+  });
+  ipcMain.handle("history:delete", (_e, id) => deletePage(historyOwner(), id));
+  ipcMain.handle("history:clear", () => clearPages(historyOwner()));
 
   ipcMain.handle("ai:reset", () => {
     active?.abort();
