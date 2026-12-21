@@ -3,7 +3,7 @@
 import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog, crashReporter, clipboard } from "electron";
 import path from "node:path";
 import { ClipboardWatcher } from "./clipboard-watcher.js";
-import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS } from "./settings-store.js";
+import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS, FONT_SIZE_MIN, FONT_SIZE_MAX } from "./settings-store.js";
 import { startStream, testProvider, listModels, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
@@ -122,6 +122,17 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+
+  // Ctrl + = / Ctrl + - / Ctrl + 0 调整字号（代替 Chromium 自带的页面缩放，并会记住设置）
+  win.webContents.on("before-input-event", (e, input) => {
+    if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
+    const step = { "=": 1, "+": 1, "-": -1, _: -1, 0: 0 }[input.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    win.webContents.send("ui:font-step", step);
+  });
+  // 防止页面被意外缩放（字号统一由设置控制）
+  win.webContents.on("did-finish-load", () => win.webContents.setZoomFactor(1));
 }
 
 /** 显示侧边栏；窗口不存在（比如之前出错被关掉）就重新创建。 */
@@ -351,6 +362,7 @@ function registerIpc() {
     watching: watcher.running,
     platform: process.platform,
     defaultShortcuts: DEFAULT_SHORTCUTS,
+    fontSizeRange: [FONT_SIZE_MIN, FONT_SIZE_MAX],
     version: app.getVersion(),
   }));
 

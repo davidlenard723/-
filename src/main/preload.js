@@ -43,4 +43,5 @@ contextBridge.exposeInMainWorld("sidebar", {
   onOpenSettings: (cb) => on("ui:open-settings", cb),
   onQuickAsk: (cb) => on("ui:quick-ask", cb),
   onShortcutAction: (cb) => on("ui:shortcut-action", cb),
+  onFontStep: (cb) => on("ui:font-step", cb),
 });
