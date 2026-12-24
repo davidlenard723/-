@@ -389,6 +389,10 @@ try {
       await page.waitForTimeout(150);
     };
     const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= 2, `${msg}：${a} ≠ ${b}`);
+    // 上一步直接改了保存的字体，界面还显示着旧字体；先重新加载，让前后量到的默认高度用同一种字体
+    await page.reload();
+    await page.waitForSelector("#view-main:not(.hidden)");
+    await page.waitForTimeout(300);
     await page.fill("#source", "很长的一段文字。".repeat(120));
     const src0 = await h("#source");
     const inp0 = await h("#followup");
