@@ -202,8 +202,42 @@ kbd {
 .divider { display: flex; align-items: center; gap: 10px; font-size: calc(11rem / 14); color: var(--muted); margin: 18px 0 14px; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
 
+/* 文本框上边缘的拖动条：上下拖动调整高度 */
+.resize-grip {
+  position: absolute;
+  top: -6px;
+  left: 14px;
+  right: 14px;
+  height: 13px;
+  cursor: ns-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.resize-grip::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 36px;
+  height: 4px;
+  margin-left: -18px;
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.4;
+  transition: width 0.12s, margin 0.12s, opacity 0.12s;
+}
+.resize-grip:hover::after, .resize-grip:focus-visible::after, .resize-grip.dragging::after {
+  width: 56px;
+  margin-left: -28px;
+  background: var(--accent);
+  opacity: 1;
+}
+.resize-grip:focus { outline: none; }
+body.resizing, body.resizing * { cursor: ns-resize !important; user-select: none; }
+
 /* 最新复制 */
 .clip-card {
+  position: relative;
   margin: 0 12px 8px;
   padding: 8px 10px;
   background: var(--panel);
@@ -217,7 +251,7 @@ kbd {
 #clip-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 8px; font-size: calc(11rem / 14); white-space: nowrap; }
 .pill.off { background: var(--border); color: var(--muted); }
-#source { max-height: 160px; min-height: 52px; background: var(--card); font-size: calc(13rem / 14); resize: none; }
+#source { display: block; min-height: 52px; background: var(--card); font-size: calc(13rem / 14); resize: none; }
 
 /* 快捷操作 */
 .chips { display: flex; gap: 8px; padding: 0 12px 8px; flex-wrap: wrap; flex-shrink: 0; }
@@ -282,6 +316,7 @@ kbd {
 
 /* 输入框 */
 .composer {
+  position: relative;
   margin: 0 12px 12px;
   border: 1.5px solid var(--accent);
   border-radius: 16px;
@@ -294,8 +329,8 @@ kbd {
   border: none;
   padding: 2px 0;
   resize: none;
+  display: block;
   min-height: 44px;
-  max-height: 160px;
   background: none;
   box-shadow: none !important;
 }

@@ -1,7 +1,7 @@
 {
   "name": "ai-sidebar",
   "productName": "AI 侧边栏",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "类似 Monica 的全局 AI 侧边栏：任意软件里复制文字即自动显示，一键翻译、总结（基于 Claude）",
   "main": "dist/main.js",
