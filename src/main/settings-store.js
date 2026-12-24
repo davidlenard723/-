@@ -38,6 +38,8 @@ export const DEFAULTS = {
   shortcuts: DEFAULT_SHORTCUTS,
   fontFamily: "", // 界面字体；空字符串表示系统默认
   fontSize: 14, // 文字大小（px），整个界面按比例缩放
+  sourceHeight: 0, // 复制内容框的高度（px），拖动后记住；0 表示默认高度
+  followupHeight: 0, // 输入框的高度（px），拖动后记住；0 表示随内容自动调整
 };
 
 export const FONT_SIZE_MIN = 12;
@@ -48,6 +50,12 @@ export function clampFontSize(v) {
   const n = Math.round(Number(v));
   if (!Number.isFinite(n)) return DEFAULTS.fontSize;
   return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, n));
+}
+
+/** 文本框高度：0 表示默认；异常值也回到默认。实际显示时界面会再按窗口大小收缩。 */
+function cleanBoxHeight(v) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 4000) : 0;
 }
 
 function filePath() {
@@ -109,6 +117,7 @@ export function getPublicSettings() {
   out.shortcuts = { ...DEFAULT_SHORTCUTS, ...(raw.shortcuts ?? {}) };
   out.fontSize = clampFontSize(out.fontSize);
   out.fontFamily = typeof out.fontFamily === "string" ? out.fontFamily : "";
+  for (const k of ["sourceHeight", "followupHeight"]) out[k] = cleanBoxHeight(out[k]);
   out.providers = PROVIDERS.map((p) => providerConfig(raw, p.id));
   const current = providerConfig(raw, out.provider);
   out.model = current.model;
@@ -143,6 +152,7 @@ export function saveSettings(partial) {
   }
   if ("fontSize" in partial) raw.fontSize = clampFontSize(partial.fontSize);
   if ("fontFamily" in partial) raw.fontFamily = String(partial.fontFamily ?? "").trim().slice(0, 120);
+  for (const k of ["sourceHeight", "followupHeight"]) if (k in partial) raw[k] = cleanBoxHeight(partial[k]);
   if (partial.shortcuts) {
     raw.shortcuts = {};
     for (const k of Object.keys(DEFAULT_SHORTCUTS)) {

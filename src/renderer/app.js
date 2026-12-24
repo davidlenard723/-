@@ -77,6 +77,7 @@ async function init() {
 
   renderState();
   bindEvents();
+  setupResizeGrips();
   showView(loginEnabled && !account ? "login" : "main");
   await loadPages();
 }
@@ -119,6 +120,7 @@ function renderState() {
 
   renderModelPicker();
   renderWelcomeShortcuts();
+  fitBoxes();
 }
 
 function renderModelPicker() {
@@ -948,6 +950,7 @@ function applyAppearance({ fontFamily, fontSize }) {
   const root = document.documentElement;
   root.style.setProperty("--font-ui", fontStack(fontFamily));
   root.style.fontSize = `${clampFontSize(fontSize)}px`;
+  fitBoxes();
 }
 
 function renderFontForm() {
@@ -1073,10 +1076,106 @@ function flash(node) {
   node.classList.add("flash");
 }
 
+// ---------- 文本框高度 ----------
+// 复制内容框和输入框都可以拖动上边缘调整高度，松手后记住。
+// settings.sourceHeight / followupHeight 为 0 时用默认高度（输入框随内容自动增高）。
+
+const CHAT_MIN_HEIGHT = 120; // 对话区至少保留的高度，避免被两个框挤没
+const BOXES = { source: "sourceHeight", followup: "followupHeight" };
+
 function autoGrow() {
-  const t = $("followup");
-  t.style.height = "auto";
-  t.style.height = Math.min(Math.max(t.scrollHeight, 44), 160) + "px";
+  if (!settings.followupHeight) {
+    const t = $("followup");
+    t.style.height = "auto";
+    t.style.height = Math.min(Math.max(t.scrollHeight, 44), 160) + "px";
+  }
+  fitBoxes();
+}
+
+const boxMinHeight = (box) => parseFloat(getComputedStyle(box).minHeight) || 0;
+
+/** 按保存的高度显示两个框；窗口放不下时按比例收缩（不改动保存的值）。 */
+function fitBoxes() {
+  if (!$("view-main").clientHeight) return; // 主界面没显示时量不到尺寸
+  const boxes = Object.entries(BOXES)
+    .filter(([, key]) => settings[key])
+    .map(([id, key]) => ({ box: $(id), min: boxMinHeight($(id)), want: settings[key] }));
+  if (!boxes.length) return;
+
+  const chat = $("output");
+  const stick = isNearBottom();
+  const top = chat.scrollTop;
+  // 先都缩到最小，看对话区能让出多少空间，再分给两个框
+  for (const b of boxes) b.box.style.height = `${b.min}px`;
+  const room = Math.max(0, chat.offsetHeight - CHAT_MIN_HEIGHT);
+  const extra = boxes.reduce((sum, b) => sum + Math.max(0, b.want - b.min), 0);
+  const scale = extra > room ? room / extra : 1;
+  for (const b of boxes) b.box.style.height = `${Math.floor(b.min + Math.max(0, b.want - b.min) * scale)}px`;
+  chat.scrollTop = stick ? chat.scrollHeight : top;
+}
+
+function saveBoxHeights() {
+  const { sourceHeight, followupHeight } = settings;
+  api.saveSettings({ sourceHeight, followupHeight }).catch(() => {});
+}
+
+function resetBox(id) {
+  settings[BOXES[id]] = 0;
+  $(id).style.height = "";
+  autoGrow();
+  saveBoxHeights();
+}
+
+/** 把一个框调到指定高度，范围是它的最小高度到对话区只剩 CHAT_MIN_HEIGHT 为止。 */
+function resizeBox(id, height) {
+  const box = $(id);
+  const max = box.offsetHeight + Math.max(0, $("output").offsetHeight - CHAT_MIN_HEIGHT);
+  // 之前因窗口太小被收缩过的框，以现在看到的高度为准，否则拖动时会一起跳动
+  for (const [other, key] of Object.entries(BOXES)) if (settings[key]) settings[key] = $(other).offsetHeight;
+  settings[BOXES[id]] = Math.round(Math.max(boxMinHeight(box), Math.min(height, max)));
+  fitBoxes();
+}
+
+function setupResizeGrips() {
+  document.querySelectorAll(".resize-grip").forEach((grip) => {
+    const id = grip.dataset.target;
+    let drag = null; // { y, height, moved }
+
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); // 不选中文字，也不抢走输入框的焦点
+      grip.setPointerCapture(e.pointerId);
+      drag = { y: e.clientY, height: $(id).offsetHeight, moved: false };
+    });
+    grip.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dy = drag.y - e.clientY; // 往上拖变高
+      if (!drag.moved && Math.abs(dy) < 3) return; // 单击、双击时的轻微抖动不算拖动
+      drag.moved = true;
+      grip.classList.add("dragging");
+      document.body.classList.add("resizing");
+      resizeBox(id, drag.height + dy);
+    });
+    const end = () => {
+      if (!drag) return;
+      if (drag.moved) saveBoxHeights();
+      drag = null;
+      grip.classList.remove("dragging");
+      document.body.classList.remove("resizing");
+    };
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("lostpointercapture", end);
+    grip.addEventListener("dblclick", () => resetBox(id));
+    grip.addEventListener("keydown", (e) => {
+      const step = { ArrowUp: 20, ArrowDown: -20 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      resizeBox(id, $(id).offsetHeight + step);
+      saveBoxHeights();
+    });
+  });
+  // 窗口大小变化、从设置页返回主界面时重新适配
+  new ResizeObserver(fitBoxes).observe($("view-main"));
 }
 
 init();

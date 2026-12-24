@@ -372,6 +372,83 @@ try {
     await page.evaluate(() => window.sidebar.saveSettings({ fontSize: 14 }));
   }
 
+  // 9c. 复制内容框和输入框都能拖动上边缘调整高度：互不影响、有上下限、记住、双击恢复
+  {
+    const settingsFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json");
+    const saved = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+    const h = (sel) => page.evaluate((s) => document.querySelector(s).offsetHeight, sel);
+    const drag = async (grip, dy) => {
+      const b = await page.locator(grip).boundingBox();
+      const x = b.x + b.width / 2;
+      const y = b.y + b.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + dy / 2, { steps: 4 });
+      await page.mouse.move(x, y + dy, { steps: 4 });
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+    };
+    const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= 2, `${msg}：${a} ≠ ${b}`);
+    await page.fill("#source", "很长的一段文字。".repeat(120));
+    const src0 = await h("#source");
+    const inp0 = await h("#followup");
+
+    await drag("#grip-source", -100);
+    near(await h("#source"), src0 + 100, "往上拖，复制内容框应变高");
+    assert.equal(await h("#followup"), inp0, "输入框不受影响");
+    await drag("#grip-followup", -80);
+    near(await h("#followup"), inp0 + 80, "往上拖，输入框应变高");
+    near(await h("#source"), src0 + 100, "复制内容框不受影响");
+    await drag("#grip-source", 40);
+    near(await h("#source"), src0 + 60, "往下拖，复制内容框应变矮");
+    near(saved().sourceHeight, src0 + 60, "松手后保存");
+    near(saved().followupHeight, inp0 + 80, "松手后保存");
+    if (process.env.SCREENSHOT_RESIZE) await page.screenshot({ path: process.env.SCREENSHOT_RESIZE });
+
+    // 输入文字、发送后保持拖好的高度
+    await page.fill("#followup", "一行");
+    near(await h("#followup"), inp0 + 80, "输入时保持拖好的高度");
+    await page.fill("#followup", "");
+
+    // 拖到头：对话区和底部按钮始终看得见
+    await drag("#grip-source", -3000);
+    assert.ok((await h("#output")) >= 119, "对话区应保留最小高度");
+    const fits = () =>
+      page.evaluate(() => document.querySelector(".composer").getBoundingClientRect().bottom <= window.innerHeight);
+    assert.ok(await fits(), "输入框不应被挤出窗口");
+    const tall = await h("#source");
+    // 窗口变矮时自动收缩，变回来时恢复
+    const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    const setSize = (w, ht) =>
+      app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0].setSize(s[0], s[1]), [w, ht]);
+    await setSize(size[0], 560);
+    await page.waitForFunction(() => window.innerHeight <= 560);
+    await page.waitForTimeout(200);
+    assert.ok(await fits(), "窗口变矮后输入框仍应完整显示");
+    assert.ok((await h("#source")) < tall);
+    await setSize(size[0], size[1]);
+    await page.waitForFunction((v) => window.innerHeight >= v, size[1] - 5);
+    await page.waitForTimeout(200);
+    near(await h("#source"), tall, "窗口变回来后恢复高度");
+    await drag("#grip-source", 3000);
+    assert.equal(await h("#source"), 52, "不会小于最小高度");
+
+    // 重新加载界面（相当于重开软件）后仍是上次的高度；双击恢复默认
+    await page.reload();
+    await page.waitForSelector("#view-main:not(.hidden)");
+    await page.waitForTimeout(300);
+    assert.equal(await h("#source"), 52);
+    near(await h("#followup"), inp0 + 80, "重开后保持高度");
+    await page.dblclick("#grip-source");
+    await page.dblclick("#grip-followup");
+    await page.waitForTimeout(200);
+    assert.equal(await h("#source"), src0);
+    assert.equal(await h("#followup"), inp0);
+    assert.equal(saved().sourceHeight, 0);
+    assert.equal(saved().followupHeight, 0);
+    console.log("✓ 两个文本框可上下拖动调整高度，会记住，双击恢复默认");
+  }
+
   // 10. 窗口被隐藏后，再次双击图标（启动第二个实例）应该把已有窗口显示出来
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
   const secondInstance = spawn(electronPath, ["--no-sandbox", "."], { env: mainEnv, stdio: "ignore" });
