@@ -248,7 +248,7 @@ body.resizing, body.resizing * { cursor: ns-resize !important; user-select: none
 .clip-card.flash { animation: flash 0.8s ease-out; }
 @keyframes flash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
 .clip-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: calc(12rem / 14); color: var(--muted); }
-#clip-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#clip-label { flex: 1; min-width: 0; } /* 字号调大放不下时换行，字数和字符数都要看得到 */
 .pill { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 8px; font-size: calc(11rem / 14); white-space: nowrap; }
 .pill.off { background: var(--border); color: var(--muted); }
 #source { display: block; min-height: 52px; background: var(--card); font-size: calc(13rem / 14); resize: none; }

@@ -8,6 +8,27 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { countText } from "../src/renderer/count.js";
+
+// 0. 字数统计：和 Word 的“字数”同一口径
+for (const [text, words] of [
+  ["", 0],
+  [" \r\n\t\u3000", 0],
+  ["Sensitivity analyses\r\nAssociations with prevalent CLMM", 6],
+  ["(95% CI, 0.960–1.113, P = 0.379)", 6],
+  ["either FPG or HDL-C (Tables S19–S20).", 6],
+  ["don’t “quote” this", 3],
+  ["你好，世界。", 6],
+  ["使用 Word 软件。", 6],
+  ["使用Word软件", 5],
+  ["他说：“好”……", 8],
+  ["共 240 个字", 4],
+  ["𠮷野家", 3],
+]) {
+  assert.equal(countText(text).words, words, `字数统计：${JSON.stringify(text)}`);
+}
+assert.equal(countText("a b\n𠮷。").chars, 6);
+console.log("✓ 字数统计：英文按单词、中文按字");
 
 const requests = [];
 const tokenRequests = [];
@@ -131,7 +152,8 @@ try {
   await copyFromOtherApp(copied);
   await page.waitForFunction((t) => document.querySelector("#source").value === t, copied, { timeout: 10000 });
   assert.equal(await page.locator("#history-list li").count(), 1);
-  console.log("✓ 复制的文字自动出现在侧边栏");
+  assert.match(await page.textContent("#clip-label"), /· 6 字 · 29 字符$/);
+  console.log("✓ 复制的文字自动出现在侧边栏，并显示字数和字符数");
 
   // 2. 点“翻译” → 流式显示结果
   await page.click('[data-action="translate"]');
