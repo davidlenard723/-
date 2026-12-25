@@ -1,4 +1,5 @@
 // 侧边栏界面逻辑。和系统、AI 接口的交互都通过 preload 暴露的 window.sidebar 完成。
+import { countText } from "./count.js";
 import { renderMarkdown } from "./markdown.js";
 
 const api = window.sidebar;
@@ -321,7 +322,8 @@ function bindEvents() {
 
 function setClip(text, at, prefix = "最新复制") {
   $("source").value = text;
-  $("clip-label").textContent = `${prefix} · ${formatTime(at)} · ${text.length} 字`;
+  const { words, chars } = countText(text);
+  $("clip-label").textContent = `${prefix} · ${formatTime(at)} · ${words} 字 · ${chars} 字符`;
   flash($("clip-card"));
 }
 
