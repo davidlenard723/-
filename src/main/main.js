@@ -3,13 +3,14 @@
 import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, nativeImage, shell, dialog, crashReporter, clipboard } from "electron";
 import path from "node:path";
 import { ClipboardWatcher } from "./clipboard-watcher.js";
-import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS } from "./settings-store.js";
+import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS, FONT_SIZE_MIN, FONT_SIZE_MAX } from "./settings-store.js";
 import { startStream, testProvider, listModels, describeError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervisor.js";
-import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
+import { translatePrompt, summarizePrompt, explainPrompt, quotePrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
+import { loadPages, savePage, deletePage, clearPages } from "./history-store.js";
 
 const SIDEBAR_WIDTH = 420;
 
@@ -121,6 +122,17 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+
+  // Ctrl + = / Ctrl + - / Ctrl + 0 调整字号（代替 Chromium 自带的页面缩放，并会记住设置）
+  win.webContents.on("before-input-event", (e, input) => {
+    if (input.type !== "keyDown" || !(input.control || input.meta) || input.alt) return;
+    const step = { "=": 1, "+": 1, "-": -1, _: -1, 0: 0 }[input.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    win.webContents.send("ui:font-step", step);
+  });
+  // 防止页面被意外缩放（字号统一由设置控制）
+  win.webContents.on("did-finish-load", () => win.webContents.setZoomFactor(1));
 }
 
 /** 显示侧边栏；窗口不存在（比如之前出错被关掉）就重新创建。 */
@@ -279,14 +291,18 @@ let taskQueue = Promise.resolve();
 
 const EFFORT = { translate: "low", summarize: "medium", explain: "medium", chat: "medium" };
 
-function buildUserContent(action, text, targetLang) {
-  if (action === "chat") return { content: text, clipped: false };
+function buildUserContent(action, text, targetLang, quote) {
+  if (action === "chat") {
+    if (!quote) return { content: text, clipped: false };
+    const q = clip(quote);
+    return { content: quotePrompt(text, q.text), clipped: q.clipped };
+  }
   const c = clip(text);
   const make = { translate: translatePrompt, summarize: summarizePrompt, explain: explainPrompt }[action];
   return { content: make(c.text, targetLang), clipped: c.clipped };
 }
 
-async function runTask(id, action, text) {
+async function runTask(id, action, text, quote) {
   // 排队期间又来了更新的请求，这个就不用再发了
   if (id !== seq) {
     send("ai:error", { id, message: "已被新的请求取代。", cancelled: true });
@@ -309,7 +325,7 @@ async function runTask(id, action, text) {
 
   // 翻译/总结/解释都开启一段新对话；“追问”接着当前对话继续
   if (action !== "chat") conversation = [];
-  const { content, clipped } = buildUserContent(action, text, settings.targetLang);
+  const { content, clipped } = buildUserContent(action, text, settings.targetLang, quote);
   if (clipped) {
     send("ai:notice", { id, message: `内容过长，只发送了前 ${MAX_INPUT_CHARS.toLocaleString()} 个字符。` });
   }
@@ -350,6 +366,7 @@ function registerIpc() {
     watching: watcher.running,
     platform: process.platform,
     defaultShortcuts: DEFAULT_SHORTCUTS,
+    fontSizeRange: [FONT_SIZE_MIN, FONT_SIZE_MAX],
     version: app.getVersion(),
   }));
 
@@ -392,17 +409,42 @@ function registerIpc() {
     return { ok: true };
   });
 
-  ipcMain.handle("ai:ask", (_e, { action, text }) => {
+  ipcMain.handle("ai:ask", (_e, { action, text, quote }) => {
     const id = ++seq;
     // 新请求会先停掉正在进行的旧请求
     active?.abort();
-    taskQueue = taskQueue.then(() => runTask(id, action, text)).catch(() => {});
+    taskQueue = taskQueue.then(() => runTask(id, action, text, quote)).catch(() => {});
     return id;
   });
 
   ipcMain.handle("ai:stop", () => {
     active?.abort();
   });
+
+  // 打开历史页面后接着追问：用页面里最后一个任务的问答重建对话上下文（只有文字，不含思考块）
+  ipcMain.handle("ai:restore", (_e, turns) => {
+    active?.abort();
+    const lang = getPublicSettings().targetLang;
+    const restored = [];
+    for (const t of Array.isArray(turns) ? turns : []) {
+      if (typeof t?.text !== "string" || typeof t?.reply !== "string" || !t.reply) continue;
+      const action = ["translate", "summarize", "explain"].includes(t.action) ? t.action : "chat";
+      restored.push({ role: "user", content: buildUserContent(action, t.text, lang, typeof t.quote === "string" ? t.quote : "").content });
+      restored.push({ role: "assistant", content: t.reply });
+    }
+    taskQueue = taskQueue.then(() => {
+      conversation = restored;
+    });
+  });
+
+  // 历史页面（按账号分开保存）
+  const historyOwner = () => getAccount()?.email || "local";
+  ipcMain.handle("history:list", () => loadPages(historyOwner()));
+  ipcMain.handle("history:save", (_e, page) => {
+    savePage(historyOwner(), page);
+  });
+  ipcMain.handle("history:delete", (_e, id) => deletePage(historyOwner(), id));
+  ipcMain.handle("history:clear", () => clearPages(historyOwner()));
 
   ipcMain.handle("ai:reset", () => {
     active?.abort();

@@ -1,4 +1,5 @@
 // 侧边栏界面逻辑。和系统、AI 接口的交互都通过 preload 暴露的 window.sidebar 完成。
+import { countText } from "./count.js";
 import { renderMarkdown } from "./markdown.js";
 
 const api = window.sidebar;
@@ -16,7 +17,28 @@ const SHORTCUT_LABELS = {
   explain: "解释剪贴板里的文字",
 };
 
+// 常用字体：value 是保存到设置里的名字，stack 是实际使用的字体（找不到时依次往后退）
+const FONT_PRESETS = [
+  { value: "", label: "系统默认" },
+  { value: "Microsoft YaHei", label: "微软雅黑", stack: '"Microsoft YaHei", "Microsoft YaHei UI", "PingFang SC", sans-serif' },
+  { value: "DengXian", label: "等线", stack: '"DengXian", "PingFang SC", sans-serif' },
+  { value: "SimHei", label: "黑体", stack: '"SimHei", "Heiti SC", "STHeiti", sans-serif' },
+  { value: "SimSun", label: "宋体", stack: '"SimSun", "NSimSun", "Songti SC", "STSong", serif' },
+  { value: "FangSong", label: "仿宋", stack: '"FangSong", "STFangsong", serif' },
+  { value: "KaiTi", label: "楷体", stack: '"KaiTi", "Kaiti SC", "STKaiti", serif' },
+  { value: "Source Han Sans SC", label: "思源黑体", stack: '"Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif' },
+  { value: "Source Han Serif SC", label: "思源宋体", stack: '"Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", serif' },
+  { value: "Segoe UI", label: "Segoe UI（英文）", stack: '"Segoe UI", "Microsoft YaHei", sans-serif' },
+  { value: "Arial", label: "Arial（英文）", stack: 'Arial, "Microsoft YaHei", sans-serif' },
+  { value: "Georgia", label: "Georgia（英文衬线）", stack: 'Georgia, "SimSun", serif' },
+  { value: "Consolas", label: "Consolas（等宽）", stack: 'Consolas, "Cascadia Mono", ui-monospace, "Microsoft YaHei", monospace' },
+];
+
 let settings = {};
+let fontSizeRange = [12, 24];
+let installedFonts = null; // 本机已安装字体（第一次打开设置时读取）
+let fontsFailed = false; // 读取失败时显示「重新读取」按钮
+let fontDraft = { fontFamily: "", fontSize: 14 }; // 设置页里正在调整的字体
 let account = null;
 let loginEnabled = false;
 let watching = true;
@@ -26,8 +48,15 @@ let defaultShortcuts = {};
 let shortcutDraft = {}; // 设置页里正在编辑的快捷键
 const clipHistory = []; // 最近复制的内容（只在内存里，关闭应用即清空）
 
+// 历史页面：每次点「新对话」之前的整页内容算一个页面，保存在本机。
+// page = { id, createdAt, updatedAt, items: [...] }，items 依次是：
+//   { t: "user", tag, action, text, quote? } | { t: "ai", text, model, truncated, error } | { t: "divider" } | { t: "notice", text } | { t: "error", text }
+let pages = [];
+let page = null; // 当前页面；还没有任何消息时为 null
+let quote = ""; // 输入框上方正在引用的内容，随下一次提问一起发送
+
 // 每个请求 id 对应的结果卡片和已收到的文字
-const replies = new Map(); // id -> { el, text, frame }
+const replies = new Map(); // id -> { el, text, frame, item, page }
 const earlyDeltas = new Map(); // 在拿到 id 之前就到达的文字（极少见，做个保险）
 
 // ---------- 初始化 ----------
@@ -40,6 +69,8 @@ async function init() {
   loginEnabled = info.loginEnabled;
   platform = info.platform;
   defaultShortcuts = info.defaultShortcuts;
+  if (info.fontSizeRange) fontSizeRange = info.fontSizeRange;
+  applyAppearance(settings);
 
   fillSelect($("set-provider"), settings.providers.map((p) => [p.id, p.name]));
   fillSelect($("set-lang"), info.languages.map((l) => [l, l]));
@@ -48,7 +79,9 @@ async function init() {
 
   renderState();
   bindEvents();
+  setupResizeGrips();
   showView(loginEnabled && !account ? "login" : "main");
+  await loadPages();
 }
 
 function showView(name) {
@@ -83,12 +116,17 @@ function renderState() {
 
   const sc = settings.shortcuts;
   $("btn-hide").title = sc.toggle ? `隐藏（${fmtAcc(sc.toggle)} 可随时呼出）` : "隐藏";
-  const sendHint = settings.sendKey === "ctrlEnter" ? "Ctrl + Enter 发送" : "Enter 发送，Shift + Enter 换行";
-  $("followup").placeholder = `输入问题…（${sendHint}）`;
+  renderPlaceholder();
   $("toolbar-hint").textContent = sc.quickAsk ? `${fmtAcc(sc.quickAsk)} 快速提问` : "";
 
   renderModelPicker();
   renderWelcomeShortcuts();
+  fitBoxes();
+}
+
+function renderPlaceholder() {
+  const sendHint = settings.sendKey === "ctrlEnter" ? "Ctrl + Enter 发送" : "Enter 发送，Shift + Enter 换行";
+  $("followup").placeholder = `${quote ? "针对引用的内容提问…" : "输入问题…"}（${sendHint}）`;
 }
 
 function renderModelPicker() {
@@ -116,7 +154,8 @@ function renderWelcomeShortcuts() {
 
 function bindEvents() {
   document.querySelectorAll("[data-action]").forEach((btn) =>
-    btn.addEventListener("click", () => runAction(btn.dataset.action)),
+    // 正在引用某条消息时，按钮处理的是引用的内容
+    btn.addEventListener("click", () => runAction(btn.dataset.action, quote)),
   );
 
   $("btn-send").addEventListener("click", sendFollowup);
@@ -131,6 +170,10 @@ function bindEvents() {
   $("followup").addEventListener("input", autoGrow);
   $("btn-stop").addEventListener("click", () => api.stop());
   $("btn-new").addEventListener("click", clearOutput);
+  $("btn-quote-clear").addEventListener("click", () => {
+    setQuote("");
+    $("followup").focus();
+  });
   $("btn-clip-clear").addEventListener("click", () => {
     $("source").value = "";
     $("clip-label").textContent = "复制任意软件里的文字，会自动出现在这里";
@@ -138,7 +181,18 @@ function bindEvents() {
 
   $("btn-history").addEventListener("click", (e) => {
     e.stopPropagation();
-    $("history").classList.toggle("hidden");
+    const open = $("history").classList.toggle("hidden") === false;
+    if (open) {
+      switchTab("pages");
+      renderPageList();
+    }
+  });
+  document.querySelectorAll(".popover-tabs .tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
+  $("btn-pages-clear").addEventListener("click", async () => {
+    if (!confirm("确定清空全部历史页面吗？清空后无法恢复。")) return;
+    pages = await api.clearPages();
+    if (page) clearOutput();
+    renderPageList();
   });
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".history-wrap")) $("history").classList.add("hidden");
@@ -174,6 +228,40 @@ function bindEvents() {
   $("set-model").addEventListener("input", () => renderModelList());
   $("set-provider").addEventListener("change", (e) => fillProviderForm(e.target.value, true));
   $("btn-logs").addEventListener("click", () => api.openLogs());
+  $("set-font").addEventListener("change", (e) => {
+    fontDraft.fontFamily = e.target.value;
+    renderFontForm();
+  });
+  $("set-fontsize").addEventListener("input", (e) => {
+    fontDraft.fontSize = Number(e.target.value);
+    renderFontForm();
+  });
+  $("btn-font-smaller").addEventListener("click", () => stepFontDraft(-1));
+  $("btn-font-larger").addEventListener("click", () => stepFontDraft(1));
+  $("btn-font-reload").addEventListener("click", () => loadInstalledFonts(true));
+  $("btn-font-reset").addEventListener("click", () => {
+    fontDraft = { fontFamily: "", fontSize: 14 };
+    renderFontForm();
+  });
+  api.onFontStep(quickFontStep);
+  // 正常情况下主进程会先拦截这几个组合键；这里兜底，保证页面收到时也能调整
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const step = { Equal: 1, NumpadAdd: 1, Minus: -1, NumpadSubtract: -1, Digit0: 0, Numpad0: 0 }[e.code];
+    if (step === undefined || e.target.classList?.contains("shortcut-input")) return;
+    e.preventDefault();
+    quickFontStep(step);
+  });
+  // Ctrl + 滚轮调整字号
+  window.addEventListener(
+    "wheel",
+    (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      if (e.deltaY) quickFontStep(e.deltaY < 0 ? 1 : -1);
+    },
+    { passive: false },
+  );
   $("btn-shortcut-reset").addEventListener("click", () => {
     shortcutDraft = { ...defaultShortcuts };
     renderShortcutList();
@@ -186,6 +274,8 @@ function bindEvents() {
     await api.logout();
     account = null;
     clearOutput();
+    pages = [];
+    renderPageList();
     showView("login");
   });
 
@@ -208,8 +298,14 @@ function bindEvents() {
   api.onNotice(({ id, message }) => {
     const r = replies.get(id);
     const n = el("div", "msg notice", message);
-    if (r) r.el.before(n);
-    else $("output").appendChild(n);
+    if (r) {
+      r.el.before(n);
+      const i = r.page.items.indexOf(r.item);
+      r.page.items.splice(i >= 0 ? i : r.page.items.length, 0, { t: "notice", text: message });
+    } else {
+      $("output").appendChild(n);
+      record({ t: "notice", text: message });
+    }
   });
   api.onOpenSettings(() => {
     if (!(loginEnabled && !account)) openSettings();
@@ -236,7 +332,8 @@ function bindEvents() {
 
 function setClip(text, at, prefix = "最新复制") {
   $("source").value = text;
-  $("clip-label").textContent = `${prefix} · ${formatTime(at)} · ${text.length} 字`;
+  const { words, chars } = countText(text);
+  $("clip-label").textContent = `${prefix} · ${formatTime(at)} · ${words} 字 · ${chars} 字符`;
   flash($("clip-card"));
 }
 
@@ -267,16 +364,15 @@ function addHistory(text, at) {
     });
     list.appendChild(li);
   }
-  $("history-count").textContent = clipHistory.length;
-  $("history-count").classList.toggle("hidden", clipHistory.length === 0);
+  $("clip-count").textContent = clipHistory.length ? `(${clipHistory.length})` : "";
   $("history-empty").classList.toggle("hidden", clipHistory.length > 0);
 }
 
 // ---------- 请求 AI ----------
 
-async function runAction(action) {
-  // 优先处理复制的内容；没有的话处理输入框里的文字
-  let text = $("source").value.trim();
+async function runAction(action, quoted = "") {
+  // 依次处理：引用的内容、复制的内容、输入框里的文字
+  let text = quoted.trim() || $("source").value.trim();
   if (!text && $("followup").value.trim()) {
     text = $("followup").value.trim();
     $("followup").value = "";
@@ -291,41 +387,124 @@ async function runAction(action) {
     openSettings();
     return;
   }
+  if (quoted) setQuote("");
   startDivider();
   addUserMessage(ACTION_LABEL[action], text);
+  record({ t: "user", tag: ACTION_LABEL[action], action, text });
   await ask(action, text);
 }
 
 async function sendFollowup() {
   const text = $("followup").value.trim();
-  if (!text) return;
+  if (!text) {
+    $("followup").focus();
+    return;
+  }
   if (!settings.hasApiKey) {
     openSettings();
     return;
   }
+  const quoted = quote;
   $("followup").value = "";
-  autoGrow();
-  addUserMessage(null, text);
-  await ask("chat", text);
+  setQuote("");
+  addUserMessage(null, text, quoted);
+  record({ t: "user", tag: null, action: "chat", text, ...(quoted ? { quote: quoted } : {}) });
+  await ask("chat", text, quoted);
 }
 
-async function ask(action, text) {
-  $("empty-tip").classList.add("hidden");
-  const replyEl = el("div", "msg assistant streaming");
+function assistantEl(model) {
+  const replyEl = el("div", "msg assistant");
   const head = el("div", "head");
   head.appendChild(el("span", "avatar", "AI"));
   head.appendChild(el("span", "name", "AI 侧边栏"));
-  head.appendChild(el("span", "badge model", settings.model));
+  head.appendChild(el("span", "badge model", model));
   replyEl.appendChild(head);
-  const body = el("div", "body");
-  body.appendChild(el("span", "typing"));
-  replyEl.appendChild(body);
+  replyEl.appendChild(el("div", "body"));
+  return replyEl;
+}
+
+// 只有图标的小按钮，鼠标移上去显示深色文字提示
+function actionButton(name, iconId, label, onClick) {
+  const btn = el("button", `ghost act act-${name}`);
+  const setLabel = (text) => {
+    btn.dataset.tip = text;
+    btn.setAttribute("aria-label", text);
+  };
+  setLabel(label);
+  btn.appendChild(icon(iconId));
+  btn.addEventListener("click", () => onClick(btn, setLabel));
+  return btn;
+}
+
+// 每条消息下方的「复制」「引用」按钮，提问和回答都有
+function messageActions(text) {
+  const box = el("div", "actions");
+  let timer = 0;
+  box.appendChild(
+    actionButton("copy", "i-copy", "复制", async (btn, setLabel) => {
+      await api.copy(text);
+      const show = (iconId, label, done) => {
+        btn.replaceChildren(icon(iconId));
+        setLabel(label);
+        btn.classList.toggle("done", done);
+      };
+      show("i-check", "已复制", true);
+      clearTimeout(timer);
+      timer = setTimeout(() => show("i-copy", "复制", false), 1200);
+    }),
+  );
+  box.appendChild(
+    actionButton("quote", "i-quote", "引用", () => {
+      setQuote(text);
+      $("followup").focus();
+    }),
+  );
+  return box;
+}
+
+// 引用的预览：去掉加粗、标题、列表等 Markdown 符号，压成一段（发送时仍用原文）
+function quotePreview(text) {
+  return text
+    .replace(/\*\*/g, "")
+    .replace(/^\s*(?:#{1,6}|[-*])\s+/gm, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
+/** 设置（或用空字符串取消）输入框上方的引用。 */
+function setQuote(text) {
+  quote = text.trim();
+  const stick = isNearBottom();
+  $("quote-text").textContent = quotePreview(quote);
+  $("quote-text").title = quote.slice(0, 500);
+  $("quote-card").classList.toggle("hidden", !quote);
+  renderPlaceholder();
+  autoGrow(); // 引用占了高度，重新分配两个文本框和对话区的空间
+  if (stick) scrollToBottom(true);
+}
+
+// 回答下方的操作按钮和截断提示
+function addReplyMeta(replyEl, text, truncated) {
+  const meta = el("div", "meta");
+  meta.appendChild(messageActions(text));
+  if (truncated) meta.appendChild(el("span", "", "回答太长被截断了，可以追问“继续”。"));
+  replyEl.appendChild(meta);
+}
+
+async function ask(action, text, quoted = "") {
+  $("empty-tip").classList.add("hidden");
+  const replyEl = assistantEl(settings.model);
+  replyEl.classList.add("streaming");
+  replyEl.querySelector(".body").appendChild(el("span", "typing"));
   $("output").appendChild(replyEl);
   scrollToBottom(true);
   setBusy(true);
+  const item = { t: "ai", text: "", model: settings.model };
+  const itemPage = record(item, false); // 回答完成后再保存
 
-  const id = await api.ask(action, text);
-  replies.set(id, { el: replyEl, text: "", frame: 0 });
+  const id = await api.ask(action, text, quoted);
+  replies.set(id, { el: replyEl, text: "", frame: 0, item, page: itemPage });
   if (earlyDeltas.has(id)) {
     appendDelta(id, earlyDeltas.get(id));
     earlyDeltas.delete(id);
@@ -357,21 +536,10 @@ function onDone({ id, truncated, servedBy }) {
   r.el.querySelector(".body").innerHTML = renderMarkdown(r.text);
   r.el.classList.remove("streaming");
   if (servedBy) r.el.querySelector(".badge.model").textContent = servedBy;
+  addReplyMeta(r.el, r.text, truncated);
 
-  const meta = el("div", "meta");
-  const copyBtn = el("button", "ghost");
-  copyBtn.appendChild(icon("i-copy"));
-  const copyText = el("span", "", "复制");
-  copyBtn.appendChild(copyText);
-  copyBtn.addEventListener("click", async () => {
-    await api.copy(r.text);
-    copyText.textContent = "已复制";
-    setTimeout(() => (copyText.textContent = "复制"), 1200);
-  });
-  meta.appendChild(copyBtn);
-  if (truncated) meta.appendChild(el("span", "", "回答太长被截断了，可以追问“继续”。"));
-  r.el.appendChild(meta);
-
+  Object.assign(r.item, { text: r.text, truncated: Boolean(truncated) }, servedBy ? { model: servedBy } : {});
+  persist(r.page);
   finishRequest(id);
 }
 
@@ -379,6 +547,12 @@ function onError({ id, message, needKey, cancelled }) {
   const r = replies.get(id);
   if (r) {
     cancelAnimationFrame(r.frame);
+    if (cancelled) {
+      const i = r.page.items.indexOf(r.item);
+      if (i >= 0) r.page.items.splice(i, 1);
+    }
+    else Object.assign(r.item, { text: r.text, error: message });
+    persist(r.page);
     if (cancelled) {
       r.el.remove();
     } else {
@@ -393,6 +567,7 @@ function onError({ id, message, needKey, cancelled }) {
     }
   } else if (!cancelled) {
     $("output").appendChild(el("div", "msg error", message));
+    record({ t: "error", text: message });
   }
   if (needKey) {
     settings.hasApiKey = false;
@@ -415,11 +590,16 @@ function setBusy(b) {
 
 // ---------- 对话区 ----------
 
-function addUserMessage(tag, text) {
+function addUserMessage(tag, text, quoted = "") {
   $("empty-tip").classList.add("hidden");
   const m = el("div", "msg user");
   const bubble = el("div", "bubble");
   if (tag) bubble.appendChild(el("span", "tag", tag));
+  if (quoted) {
+    const q = el("div", "quoted", quotePreview(quoted));
+    q.title = quoted.slice(0, 500);
+    bubble.appendChild(q);
+  }
   const body = el("div", "text", text);
   bubble.appendChild(body);
   if (text.length > COLLAPSE_CHARS) {
@@ -432,19 +612,168 @@ function addUserMessage(tag, text) {
     bubble.appendChild(more);
   }
   m.appendChild(bubble);
+  m.appendChild(messageActions(text));
   $("output").appendChild(m);
 }
 
 function startDivider() {
   const hasMessages = $("output").querySelector(".msg");
-  if (hasMessages) $("output").appendChild(el("div", "divider", "新任务"));
+  if (hasMessages) {
+    $("output").appendChild(el("div", "divider", "新任务"));
+    record({ t: "divider" }, false);
+  }
 }
 
+function clearView() {
+  $("output").querySelectorAll(".msg, .divider").forEach((n) => n.remove());
+  $("empty-tip").classList.remove("hidden");
+}
+
+// 新对话：当前页面已经保存在历史里，界面换成一张空白页
 function clearOutput() {
   if (busy) api.stop();
   api.reset();
-  $("output").querySelectorAll(".msg, .divider").forEach((n) => n.remove());
-  $("empty-tip").classList.remove("hidden");
+  page = null;
+  setQuote("");
+  clearView();
+}
+
+// ---------- 历史页面 ----------
+
+async function loadPages() {
+  try {
+    pages = await api.listPages();
+  } catch {
+    pages = [];
+  }
+  renderPageList();
+}
+
+/** 把一条消息记到当前页面（没有页面就新建一页）。返回所在页面。 */
+function record(item, save = true) {
+  if (!page) {
+    const now = Date.now();
+    page = { id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, createdAt: now, updatedAt: now, items: [] };
+  }
+  page.items.push(item);
+  if (save) persist(page);
+  return page;
+}
+
+function persist(p) {
+  p.updatedAt = Date.now();
+  // 还在生成中的回答先不存（完成或出错时会再保存一次）
+  const items = p.items.filter((it) => !(it.t === "ai" && !it.text && !it.error));
+  if (!items.some((it) => it.t === "user")) return;
+  const snapshot = { ...p, items };
+  pages = [snapshot, ...pages.filter((x) => x.id !== p.id)];
+  api.savePage(snapshot).catch(() => {});
+  if (!$("history").classList.contains("hidden")) renderPageList();
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".popover-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  $("tab-pages").classList.toggle("hidden", name !== "pages");
+  $("tab-clips").classList.toggle("hidden", name !== "clips");
+}
+
+function pageTitle(p) {
+  const first = p.items.find((it) => it.t === "user");
+  return { tag: first?.tag ?? "", text: (first?.text ?? "").replace(/\s+/g, " ").slice(0, 80) };
+}
+
+function dayLabel(ts) {
+  const d = new Date(ts);
+  const today = new Date();
+  const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(today) - start(d)) / 86400000);
+  if (diff === 0) return "今天";
+  if (diff === 1) return "昨天";
+  if (d.getFullYear() === today.getFullYear()) return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+function renderPageList() {
+  const list = $("page-list");
+  list.innerHTML = "";
+  let lastDay = "";
+  for (const p of pages) {
+    const day = dayLabel(p.updatedAt);
+    if (day !== lastDay) {
+      list.appendChild(el("li", "page-group", day));
+      lastDay = day;
+    }
+    const { tag, text } = pageTitle(p);
+    const tasks = p.items.filter((it) => it.t === "user").length;
+    const li = el("li", "page" + (page && p.id === page.id ? " current" : ""));
+    li.dataset.id = p.id;
+    const title = el("div", "title");
+    if (tag) title.appendChild(el("span", "tag", tag));
+    title.appendChild(document.createTextNode(text || "（空白）"));
+    li.appendChild(title);
+    const sub = `${formatTime(p.updatedAt)} · ${tasks} 条提问` + (page && p.id === page.id ? " · 当前页面" : "");
+    li.appendChild(el("div", "sub", sub));
+    li.title = text;
+    const del = el("button", "icon-btn small del");
+    del.title = "删除这个页面";
+    del.appendChild(icon("i-trash"));
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      pages = await api.deletePage(p.id);
+      if (page && page.id === p.id) clearOutput();
+      renderPageList();
+    });
+    li.appendChild(del);
+    li.addEventListener("click", () => openPage(p.id));
+    list.appendChild(li);
+  }
+  $("pages-empty").classList.toggle("hidden", pages.length > 0);
+  $("btn-pages-clear").classList.toggle("hidden", pages.length === 0);
+}
+
+/** 打开一个历史页面：整页内容原样显示，可以接着追问。 */
+function openPage(id) {
+  $("history").classList.add("hidden");
+  if (page && page.id === id) return;
+  const p = pages.find((x) => x.id === id);
+  if (!p) return;
+  if (busy) api.stop();
+  // 页面对象复制一份，之后在这一页上的新消息会更新同一条历史
+  page = { ...p, items: p.items.map((it) => ({ ...it })) };
+  setQuote("");
+  clearView();
+  for (const it of page.items) {
+    if (it.t === "user") addUserMessage(it.tag, it.text, it.quote);
+    else if (it.t === "divider") $("output").appendChild(el("div", "divider", "新任务"));
+    else if (it.t === "notice") $("output").appendChild(el("div", "msg notice", it.text));
+    else if (it.t === "error") $("output").appendChild(el("div", "msg error", it.text));
+    else if (it.t === "ai") {
+      const replyEl = assistantEl(it.model ?? "");
+      const body = replyEl.querySelector(".body");
+      if (it.text) {
+        body.innerHTML = renderMarkdown(it.text);
+        if (it.error) replyEl.appendChild(el("div", "meta", it.error));
+        else addReplyMeta(replyEl, it.text, it.truncated);
+      } else {
+        replyEl.classList.add("error");
+        body.textContent = it.error ?? "";
+      }
+      $("output").appendChild(replyEl);
+    }
+  }
+  $("empty-tip").classList.toggle("hidden", page.items.length > 0);
+  $("output").scrollTop = $("output").scrollHeight;
+
+  // 追问接着这一页最后一个任务继续：把最后一个翻译/总结/解释任务开始之后的问答交给主进程
+  const turns = [];
+  for (let i = 0; i < page.items.length; i++) {
+    const it = page.items[i];
+    if (it.t !== "user") continue;
+    if (it.action !== "chat") turns.length = 0;
+    const reply = page.items.slice(i + 1).find((x) => x.t === "ai" || x.t === "user");
+    if (reply?.t === "ai" && reply.text && !reply.error) turns.push({ action: it.action, text: it.text, quote: it.quote, reply: reply.text });
+  }
+  api.restore(turns);
 }
 
 function isNearBottom() {
@@ -470,6 +799,7 @@ async function login() {
     account = r.account;
     $("login-status").textContent = "";
     showView("main");
+    await loadPages(); // 每个账号有自己的历史页面
   } else {
     $("login-status").textContent = r.message;
   }
@@ -636,11 +966,15 @@ function openSettings() {
   $("set-sendkey").value = settings.sendKey;
   shortcutDraft = { ...settings.shortcuts };
   renderShortcutList();
+  fontDraft = { fontFamily: settings.fontFamily, fontSize: settings.fontSize };
+  renderFontForm();
+  loadInstalledFonts();
   $("save-result").textContent = "";
   showView("settings");
 }
 
 function closeSettings() {
+  applyAppearance(settings); // 没保存的字体预览恢复原样
   showView("main");
   renderState();
 }
@@ -655,7 +989,10 @@ async function saveSettingsForm() {
     openAtLogin: $("set-login").checked,
     sendKey: $("set-sendkey").value,
     shortcuts: shortcutDraft,
+    fontFamily: fontDraft.fontFamily,
+    fontSize: fontDraft.fontSize,
   });
+  applyAppearance(settings);
   // 这次改过、但注册不上的快捷键（没改动的不拦着保存）
   const bad = Object.entries(settings.shortcutStatus ?? {}).filter(
     ([name, s]) => (s === "conflict" || s === "invalid") && settings.shortcuts[name] !== before[name],
@@ -668,6 +1005,124 @@ async function saveSettingsForm() {
   }
   $("save-result").textContent = "已保存 ✅";
   setTimeout(closeSettings, 500);
+}
+
+// ---------- 字体与字号 ----------
+
+function clampFontSize(n) {
+  const [min, max] = fontSizeRange;
+  return Math.min(max, Math.max(min, Math.round(Number(n) || 14)));
+}
+
+/** 字体名 → CSS font-family。常用字体带上备选；其他字体后面接上系统默认字体，缺字时不会变成方块。 */
+function fontStack(name) {
+  if (!name) return "var(--font-default)";
+  const preset = FONT_PRESETS.find((f) => f.value === name);
+  if (preset) return `${preset.stack}`;
+  return `"${name.replace(/["\\]/g, "")}", var(--font-default)`;
+}
+
+/** 把字体和字号应用到整个界面。 */
+function applyAppearance({ fontFamily, fontSize }) {
+  const root = document.documentElement;
+  root.style.setProperty("--font-ui", fontStack(fontFamily));
+  root.style.fontSize = `${clampFontSize(fontSize)}px`;
+  fitBoxes();
+}
+
+function renderFontForm() {
+  const select = $("set-font");
+  select.innerHTML = "";
+  const common = document.createElement("optgroup");
+  common.label = "常用字体";
+  for (const f of FONT_PRESETS) {
+    const o = el("option", "", f.label);
+    o.value = f.value;
+    if (f.stack) o.style.fontFamily = f.stack;
+    common.appendChild(o);
+  }
+  select.appendChild(common);
+  const presetNames = new Set(FONT_PRESETS.map((f) => f.value));
+  const others = (installedFonts ?? []).filter((n) => !presetNames.has(n));
+  // 保存过的字体如果不在列表里（比如还没读到本机字体），也要能显示出来
+  if (fontDraft.fontFamily && !presetNames.has(fontDraft.fontFamily) && !others.includes(fontDraft.fontFamily)) {
+    others.unshift(fontDraft.fontFamily);
+  }
+  if (others.length) {
+    const group = document.createElement("optgroup");
+    group.label = "本机已安装的字体";
+    for (const name of others) {
+      const o = el("option", "", name);
+      o.value = name;
+      group.appendChild(o);
+    }
+    select.appendChild(group);
+  }
+  select.value = fontDraft.fontFamily;
+  $("font-hint").textContent =
+    installedFonts === null ? "正在读取本机字体…" : installedFonts.length ? `本机共有 ${installedFonts.length} 种字体可选` : "";
+  $("btn-font-reload").classList.toggle("hidden", !fontsFailed);
+
+  const [min, max] = fontSizeRange;
+  const slider = $("set-fontsize");
+  slider.min = min;
+  slider.max = max;
+  slider.value = fontDraft.fontSize;
+  $("fontsize-value").textContent = `${fontDraft.fontSize}${fontDraft.fontSize === 14 ? "（默认）" : ""}`;
+  $("btn-font-smaller").disabled = fontDraft.fontSize <= min;
+  $("btn-font-larger").disabled = fontDraft.fontSize >= max;
+  applyAppearance(fontDraft); // 立即预览
+}
+
+function stepFontDraft(step) {
+  fontDraft.fontSize = step === 0 ? 14 : clampFontSize(fontDraft.fontSize + step);
+  renderFontForm();
+}
+
+/** 读取本机已安装的字体（Chromium 的 Local Font Access）。读不到就只显示常用字体。 */
+async function loadInstalledFonts(retry = false) {
+  if (installedFonts !== null && !retry) return;
+  fontsFailed = false;
+  try {
+    if (typeof window.queryLocalFonts !== "function") throw new Error("不支持");
+    const fonts = await window.queryLocalFonts();
+    installedFonts = [...new Set(fonts.map((f) => f.family).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+    fontsFailed = installedFonts.length === 0;
+  } catch (err) {
+    console.warn("读取本机字体失败", err);
+    installedFonts = [];
+    fontsFailed = true;
+  }
+  if (!$("view-settings").classList.contains("hidden")) renderFontForm();
+}
+
+let fontSaveTimer = 0;
+/** 快速调整字号（Ctrl + 滚轮 / Ctrl + = - 0）。在设置页里只改预览，在主界面直接保存。 */
+function quickFontStep(step) {
+  if (!$("view-settings").classList.contains("hidden")) {
+    stepFontDraft(step);
+    showToast(`字号 ${fontDraft.fontSize}`);
+    return;
+  }
+  const size = step === 0 ? 14 : clampFontSize(settings.fontSize + step);
+  showToast(`字号 ${size}${size === 14 ? "（默认）" : ""}`);
+  if (size === settings.fontSize) return;
+  settings.fontSize = size;
+  applyAppearance(settings);
+  clearTimeout(fontSaveTimer);
+  fontSaveTimer = setTimeout(async () => {
+    const saved = await api.saveSettings({ fontSize: settings.fontSize });
+    settings = { ...settings, fontSize: saved.fontSize };
+  }, 400);
+}
+
+let toastTimer = 0;
+function showToast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 1200);
 }
 
 // ---------- 小工具 ----------
@@ -698,10 +1153,106 @@ function flash(node) {
   node.classList.add("flash");
 }
 
+// ---------- 文本框高度 ----------
+// 复制内容框和输入框都可以拖动上边缘调整高度，松手后记住。
+// settings.sourceHeight / followupHeight 为 0 时用默认高度（输入框随内容自动增高）。
+
+const CHAT_MIN_HEIGHT = 120; // 对话区至少保留的高度，避免被两个框挤没
+const BOXES = { source: "sourceHeight", followup: "followupHeight" };
+
 function autoGrow() {
-  const t = $("followup");
-  t.style.height = "auto";
-  t.style.height = Math.min(Math.max(t.scrollHeight, 44), 160) + "px";
+  if (!settings.followupHeight) {
+    const t = $("followup");
+    t.style.height = "auto";
+    t.style.height = Math.min(Math.max(t.scrollHeight, 44), 160) + "px";
+  }
+  fitBoxes();
+}
+
+const boxMinHeight = (box) => parseFloat(getComputedStyle(box).minHeight) || 0;
+
+/** 按保存的高度显示两个框；窗口放不下时按比例收缩（不改动保存的值）。 */
+function fitBoxes() {
+  if (!$("view-main").clientHeight) return; // 主界面没显示时量不到尺寸
+  const boxes = Object.entries(BOXES)
+    .filter(([, key]) => settings[key])
+    .map(([id, key]) => ({ box: $(id), min: boxMinHeight($(id)), want: settings[key] }));
+  if (!boxes.length) return;
+
+  const chat = $("output");
+  const stick = isNearBottom();
+  const top = chat.scrollTop;
+  // 先都缩到最小，看对话区能让出多少空间，再分给两个框
+  for (const b of boxes) b.box.style.height = `${b.min}px`;
+  const room = Math.max(0, chat.offsetHeight - CHAT_MIN_HEIGHT);
+  const extra = boxes.reduce((sum, b) => sum + Math.max(0, b.want - b.min), 0);
+  const scale = extra > room ? room / extra : 1;
+  for (const b of boxes) b.box.style.height = `${Math.floor(b.min + Math.max(0, b.want - b.min) * scale)}px`;
+  chat.scrollTop = stick ? chat.scrollHeight : top;
+}
+
+function saveBoxHeights() {
+  const { sourceHeight, followupHeight } = settings;
+  api.saveSettings({ sourceHeight, followupHeight }).catch(() => {});
+}
+
+function resetBox(id) {
+  settings[BOXES[id]] = 0;
+  $(id).style.height = "";
+  autoGrow();
+  saveBoxHeights();
+}
+
+/** 把一个框调到指定高度，范围是它的最小高度到对话区只剩 CHAT_MIN_HEIGHT 为止。 */
+function resizeBox(id, height) {
+  const box = $(id);
+  const max = box.offsetHeight + Math.max(0, $("output").offsetHeight - CHAT_MIN_HEIGHT);
+  // 之前因窗口太小被收缩过的框，以现在看到的高度为准，否则拖动时会一起跳动
+  for (const [other, key] of Object.entries(BOXES)) if (settings[key]) settings[key] = $(other).offsetHeight;
+  settings[BOXES[id]] = Math.round(Math.max(boxMinHeight(box), Math.min(height, max)));
+  fitBoxes();
+}
+
+function setupResizeGrips() {
+  document.querySelectorAll(".resize-grip").forEach((grip) => {
+    const id = grip.dataset.target;
+    let drag = null; // { y, height, moved }
+
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); // 不选中文字，也不抢走输入框的焦点
+      grip.setPointerCapture(e.pointerId);
+      drag = { y: e.clientY, height: $(id).offsetHeight, moved: false };
+    });
+    grip.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dy = drag.y - e.clientY; // 往上拖变高
+      if (!drag.moved && Math.abs(dy) < 3) return; // 单击、双击时的轻微抖动不算拖动
+      drag.moved = true;
+      grip.classList.add("dragging");
+      document.body.classList.add("resizing");
+      resizeBox(id, drag.height + dy);
+    });
+    const end = () => {
+      if (!drag) return;
+      if (drag.moved) saveBoxHeights();
+      drag = null;
+      grip.classList.remove("dragging");
+      document.body.classList.remove("resizing");
+    };
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("lostpointercapture", end);
+    grip.addEventListener("dblclick", () => resetBox(id));
+    grip.addEventListener("keydown", (e) => {
+      const step = { ArrowUp: 20, ArrowDown: -20 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      resizeBox(id, $(id).offsetHeight + step);
+      saveBoxHeights();
+    });
+  });
+  // 窗口大小变化、从设置页返回主界面时重新适配
+  new ResizeObserver(fitBoxes).observe($("view-main"));
 }
 
 init();
