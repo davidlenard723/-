@@ -417,7 +417,7 @@ body.resizing, body.resizing * { cursor: ns-resize !important; user-select: none
   text-overflow: ellipsis;
 }
 .model-picker .chev { pointer-events: none; }
-.round { width: 32px; height: 32px; border-radius: 50%; padding: 0; justify-content: center; }
+.round { flex-shrink: 0; width: 32px; height: 32px; border-radius: 50%; padding: 0; justify-content: center; }
 .round svg { width: 16px; height: 16px; }
 
 /* 设置页 */
