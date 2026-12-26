@@ -41,6 +41,17 @@ ${text}
 </material>`;
 }
 
+/** 带引用的提问：引用的内容放在 <material> 里，和用户自己的问题分开。 */
+export function quotePrompt(text, quote) {
+  return `<material> 里是我引用的内容，请针对它回答后面的问题。
+
+<material>
+${quote}
+</material>
+
+${text}`;
+}
+
 /** 超长文本按上限截断，返回截断后的文本和是否被截断。 */
 export function clip(text) {
   if (text.length <= MAX_INPUT_CHARS) return { text, clipped: false };

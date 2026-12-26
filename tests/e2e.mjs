@@ -8,8 +8,60 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { countText } from "../src/renderer/count.js";
+import { fitThinking, thinkingLevels, thinkingParams } from "../src/shared/thinking.js";
+
+// 0. 字数统计：和 Word 的“字数”同一口径
+for (const [text, words] of [
+  ["", 0],
+  [" \r\n\t\u3000", 0],
+  ["Sensitivity analyses\r\nAssociations with prevalent CLMM", 6],
+  ["(95% CI, 0.960–1.113, P = 0.379)", 6],
+  ["either FPG or HDL-C (Tables S19–S20).", 6],
+  ["don’t “quote” this", 3],
+  ["你好，世界。", 6],
+  ["使用 Word 软件。", 6],
+  ["使用Word软件", 5],
+  ["他说：“好”……", 8],
+  ["共 240 个字", 4],
+  ["𠮷野家", 3],
+]) {
+  assert.equal(countText(text).words, words, `字数统计：${JSON.stringify(text)}`);
+}
+assert.equal(countText("a b\n𠮷。").chars, 6);
+console.log("✓ 字数统计：英文按单词、中文按字");
+
+// 0b. 思考等级：每个模型可选的等级，以及换算出的请求参数
+for (const [type, model, levels] of [
+  ["anthropic", "claude-opus-5-5", "low medium high xhigh max"],
+  ["anthropic", "anthropic/claude-opus-4.7", "low medium high xhigh max"],
+  ["anthropic", "claude-sonnet-4-6", "low medium high max"],
+  ["anthropic", "claude-sonnet-4-5-20250929", "low medium high"],
+  ["anthropic", "claude-opus-4-20250514", "low medium high"],
+  ["anthropic", "claude-3-7-sonnet-20250219", "low medium high"],
+  ["anthropic", "claude-3-5-sonnet-20241022", ""],
+  ["openai", "gpt-4o", ""],
+  ["openai", "gpt-5", "low medium high"],
+  ["openai", "gpt-5.4", "low medium high xhigh"],
+  ["openai", "deepseek-reasoner", "low high max"],
+  ["openai", "", ""],
+]) {
+  assert.equal(thinkingLevels(type, model).join(" "), levels, `思考等级：${model}`);
+}
+assert.equal(fitThinking("max", "anthropic", "claude-haiku-4-5"), "high", "不支持的等级应降到最接近的一档");
+assert.equal(fitThinking("high", "openai", "gpt-4o"), "auto");
+assert.equal(thinkingParams("auto", "anthropic", "claude-opus-5-5"), null);
+for (const level of ["low", "medium", "high"]) {
+  const p = thinkingParams(level, "anthropic", "claude-haiku-4-5-20251001");
+  assert.equal(p.thinking.type, "enabled");
+  assert.ok(p.thinking.budget_tokens >= 1024 && p.thinking.budget_tokens < p.max_tokens);
+}
+assert.deepEqual(thinkingParams("high", "openai", "gpt-5.4"), { reasoning_effort: "high" });
+assert.equal(thinkingParams("low", "openai", "qwen-plus").enable_thinking, true);
+console.log("✓ 思考等级：按模型列出可选等级并换算参数");
 
 const requests = [];
+let rejectThinking = false; // 模拟不认识思考参数的第三方中转
 const tokenRequests = [];
 
 function sse(res, events) {
@@ -44,6 +96,10 @@ const server = http.createServer((req, res) => {
     if (req.method === "POST" && url.pathname === "/v1/messages") {
       const json = JSON.parse(body);
       requests.push({ headers: req.headers, body: json });
+      if (rejectThinking && (json.thinking || json.output_config)) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Extra inputs are not permitted" } }));
+      }
       const n = requests.length;
       const text = n === 1 ? "**你好，世界。**\n\n- 这是一个测试。" : "这是追问的回答。";
       return sse(res, fakeReply(text, json.model));
@@ -130,8 +186,9 @@ try {
   const copied = "Hello, world. This is a test.";
   await copyFromOtherApp(copied);
   await page.waitForFunction((t) => document.querySelector("#source").value === t, copied, { timeout: 10000 });
-  assert.equal(await page.textContent("#history-count"), "1");
-  console.log("✓ 复制的文字自动出现在侧边栏");
+  assert.equal(await page.locator("#history-list li").count(), 1);
+  assert.match(await page.textContent("#clip-label"), /· 6 字 · 29 字符$/);
+  console.log("✓ 复制的文字自动出现在侧边栏，并显示字数和字符数");
 
   // 2. 点“翻译” → 流式显示结果
   await page.click('[data-action="translate"]');
@@ -165,8 +222,86 @@ try {
   await page.waitForTimeout(1200);
   const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
   assert.match(clip, /你好，世界/);
-  assert.equal(await page.textContent("#history-count"), "1");
+  assert.equal(await page.locator("#history-list li").count(), 1);
   console.log("✓ 复制结果到剪贴板，且不会重复显示");
+
+  // 4b. 每条提问和回答下方都有「复制」「引用」；引用放到输入框上方，随下一次提问发送
+  {
+    const count = (sel) => page.locator(sel).count();
+    assert.equal(await count(".msg.user .act-copy"), 2);
+    assert.equal(await count(".msg.user .act-quote"), 2);
+    assert.equal(await count(".msg.assistant .act-quote"), 2);
+    await page.waitForTimeout(1300); // 等上一步的“已复制”提示消失
+    const userCopy = page.locator(".msg.user .act-copy").first();
+    await userCopy.click();
+    await page.waitForFunction(() => document.querySelector(".msg.user .act-copy").dataset.tip === "已复制");
+    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), copied);
+    await page.waitForFunction(() => document.querySelector(".msg.user .act-copy").dataset.tip === "复制");
+
+    // 引用 → 取消
+    await page.locator(".msg.user .act-quote").first().click();
+    await page.waitForSelector("#quote-card:not(.hidden)");
+    assert.equal(await page.textContent("#quote-text"), copied);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "followup", "引用后光标应在输入框里");
+    await page.press("#followup", "Enter"); // 还没输入问题：不发送
+    assert.equal(requests.length, 2);
+    if (process.env.SCREENSHOT_QUOTE) {
+      await page.locator(".msg.user .act-quote").first().hover();
+      await page.screenshot({ path: process.env.SCREENSHOT_QUOTE });
+    }
+    await page.click("#btn-quote-clear");
+    assert.ok(await page.locator("#quote-card").isHidden());
+
+    // 引用回答并提问
+    await page.locator(".msg.assistant .act-quote").first().click();
+    await page.fill("#followup", "这句是什么语气");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 3, null, { timeout: 10000 });
+    const sent = requests.at(-1).body.messages.at(-1).content;
+    assert.match(sent, /<material>\n\*\*你好，世界。\*\*[\s\S]*<\/material>\n\n这句是什么语气$/);
+    assert.ok(await page.locator("#quote-card").isHidden(), "发送后引用应清空");
+    assert.match(await page.locator(".msg.user .quoted").last().textContent(), /你好，世界/);
+
+    // 正在引用时点「总结」：处理引用的内容，而不是复制框里的内容
+    await page.locator(".msg.user .act-quote").last().click();
+    await page.click('[data-action="summarize"]');
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 4, null, { timeout: 10000 });
+    assert.match(requests.at(-1).body.messages[0].content, /总结[\s\S]*<material>\n这句是什么语气\n<\/material>/);
+    assert.ok(await page.locator("#quote-card").isHidden());
+
+    // 历史里恢复的页面：引用还在，按钮可用，接着追问时带上引用
+    await page.locator(".msg.assistant .act-quote").first().click();
+    await page.fill("#followup", "再引用一次");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
+    await page.click("#btn-new");
+    await page.click("#btn-history");
+    await page.locator("#page-list li.page").first().click();
+    await page.waitForSelector("#history.hidden", { state: "attached" });
+    assert.equal(await count(".msg.user .quoted"), 2);
+    assert.equal(await count(".act-quote"), 10);
+    await page.fill("#followup", "继续");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 6, null, { timeout: 10000 });
+    const restored = requests.at(-1).body.messages;
+    assert.equal(restored.length, 5);
+    assert.match(restored[2].content, /<material>\n\*\*你好，世界。\*\*[\s\S]*再引用一次$/);
+
+    // 后面的步骤按原来的页面数和消息数检查，这里清理掉本段产生的内容
+    await page.evaluate(() => window.sidebar.clearPages());
+    await page.reload();
+    await page.waitForSelector("#view-main:not(.hidden)");
+    await page.evaluate(() => window.sidebar.reset());
+    requests.length = 0;
+    await copyFromOtherApp(copied + " ");
+    await page.waitForFunction((t) => document.querySelector("#source").value.trim() === t, copied, { timeout: 10000 });
+    await page.click('[data-action="translate"]');
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+    await page.fill("#followup", "再简短一点");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 2, null, { timeout: 10000 });
+  }
+  console.log("✓ 提问和回答都能复制、引用，引用的内容会随提问发送");
 
   // 5. 暂停监听后复制不再显示
   await page.click("#btn-watch");
@@ -221,6 +356,46 @@ try {
   assert.equal(requests[3].body.messages.length, 1, "新任务应开启新对话");
   console.log("✓ 复制后自动翻译");
 
+  // 7b. 历史按页面保存：新对话开一页；历史里能看到两页，点开旧页面整页恢复，并能接着追问
+  await page.click("#btn-new");
+  await page.waitForSelector("#empty-tip:not(.hidden)");
+  await page.fill("#followup", "Page two question");
+  await page.press("#followup", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+  assert.equal(requests.at(-1).body.messages.length, 1, "新对话不应带上上一页的内容");
+  await page.click("#btn-history");
+  await page.waitForSelector("#history:not(.hidden)");
+  assert.equal(await page.locator("#page-list li.page").count(), 2);
+  assert.match(await page.locator("#page-list li.page").first().textContent(), /Page two question/);
+  assert.match(await page.locator("#page-list li.page").first().getAttribute("class"), /current/);
+  const oldPage = page.locator("#page-list li.page").nth(1);
+  assert.match(await oldPage.textContent(), /翻译.*Hello, world/);
+  assert.match(await oldPage.textContent(), /4 条提问/);
+  if (process.env.SCREENSHOT_HISTORY) await page.screenshot({ path: process.env.SCREENSHOT_HISTORY });
+  await oldPage.click();
+  await page.waitForSelector("#history.hidden", { state: "attached" });
+  assert.equal(await page.locator(".msg.user").count(), 4, "整页的 4 次提问都应恢复");
+  assert.equal(await page.locator(".msg.assistant .meta").count(), 4, "整页的 4 个回答都应恢复");
+  assert.equal(await page.locator(".divider").count(), 2);
+  assert.match(await page.locator(".msg.assistant .body").first().innerHTML(), /<strong>你好，世界。<\/strong>/);
+  const before7b = requests.length;
+  await page.fill("#followup", "继续这一页");
+  await page.press("#followup", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
+  const cont = requests[before7b].body.messages;
+  assert.equal(cont.length, 3, "追问应接着这一页最后一个任务");
+  assert.match(cont[0].content, /Auto translate me/);
+  assert.equal(cont[1].role, "assistant");
+  assert.equal(cont[2].content, "继续这一页");
+  const saved = JSON.parse(readFileSync(path.join(mainEnv.AI_SIDEBAR_USER_DATA, "history.json"), "utf8")).local;
+  assert.equal(saved.length, 2, "两个页面都保存到本机");
+  assert.equal(saved[0].items.filter((it) => it.t === "user").length, 5, "刚追问的页面排在最前，并保存了新的提问");
+  await page.click("#btn-history");
+  assert.match(await page.locator("#page-list li.page").first().getAttribute("class"), /current/);
+  await page.keyboard.press("Escape");
+  await page.click("#btn-new");
+  console.log("✓ 历史按页面保存，点开旧页面整页恢复并能接着追问");
+
   // 8. 切换到 OpenAI 兼容的第三方服务
   await page.click("#btn-settings");
   await page.selectOption("#set-provider", "openai-compatible");
@@ -230,8 +405,8 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the third party API");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
-  const oa = requests[4];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+  const oa = requests.at(-1);
   assert.ok(oa.openai, "应调用 OpenAI 兼容接口");
   assert.equal(oa.headers.authorization, "Bearer sk-third-party");
   assert.equal(oa.body.model, "test-model");
@@ -248,13 +423,242 @@ try {
   await page.click("#btn-save");
   await page.waitForSelector("#view-main:not(.hidden)");
   await copyFromOtherApp("Use the relay");
-  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 6, null, { timeout: 10000 });
-  const relay = requests[5];
+  await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 2, null, { timeout: 10000 });
+  const relay = requests.at(-1);
   assert.equal(relay.headers["x-api-key"], "sk-relay");
   assert.equal(relay.body.fallbacks, undefined);
   assert.equal(relay.body.output_config, undefined);
   assert.equal(relay.headers["anthropic-beta"], undefined);
+  assert.equal(relay.body.thinking, undefined);
   console.log("✓ Anthropic 兼容的第三方中转可用");
+
+  // 9a. 思考等级：输入框旁和设置页都能选，随模型变化；中转不接受时自动去掉，仍能正常回答
+  {
+    const settingsFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json");
+    const options = (sel) => page.locator(`${sel} option`).allTextContents();
+    const askAndWait = async (text) => {
+      const n = await page.locator(".msg.assistant .meta").count();
+      await page.fill("#followup", text);
+      await page.press("#followup", "Enter");
+      await page.waitForFunction((c) => document.querySelectorAll(".msg.assistant .meta").length === c, n + 1, { timeout: 10000 });
+      return page.locator(".msg.assistant .badge.model").last().textContent();
+    };
+    assert.equal(await page.inputValue("#thinking-picker"), "auto");
+    assert.deepEqual(await options("#thinking-picker"), ["自动", "低", "中", "高", "极高", "最高"]);
+    await page.selectOption("#thinking-picker", "high");
+    await page.waitForFunction(() => window.sidebar.getSettings().then((i) => i.settings.thinking === "high"));
+    assert.equal(await askAndWait("思考一下"), "claude-opus-5-5 · 思考：高");
+    let body = requests.at(-1).body;
+    assert.deepEqual(body.thinking, { type: "adaptive" });
+    assert.deepEqual(body.output_config, { effort: "high" });
+    assert.equal(body.max_tokens, 64000);
+    assert.equal(body.fallbacks, undefined, "仍然不发送其他官方专有参数");
+    if (process.env.SCREENSHOT_THINKING) await page.screenshot({ path: process.env.SCREENSHOT_THINKING });
+
+    // 中转不接受：去掉参数重试，提示一次，之后不再重复试错
+    rejectThinking = true;
+    await page.selectOption("#thinking-picker", "xhigh");
+    await page.waitForFunction(() => window.sidebar.getSettings().then((i) => i.settings.thinking === "xhigh"));
+    let before = requests.length;
+    assert.equal(await askAndWait("再想想"), "claude-opus-5-5", "没有用上思考等级时不应显示等级");
+    assert.equal(requests.length, before + 2);
+    body = requests.at(-1).body;
+    assert.equal(body.thinking, undefined);
+    assert.equal(body.output_config, undefined);
+    assert.equal(body.max_tokens, 16000);
+    assert.match(await page.locator(".msg.notice").last().textContent(), /不支持思考等级「极高」/);
+    const notices = await page.locator(".msg.notice").count();
+    before = requests.length;
+    await askAndWait("继续");
+    assert.equal(requests.length, before + 1);
+    assert.equal(await page.locator(".msg.notice").count(), notices);
+    rejectThinking = false;
+
+    // 设置页：可选等级跟着模型名变；没有思考等级的模型变灰；保存后两处一致
+    await page.click("#btn-settings");
+    assert.equal(await page.inputValue("#set-thinking"), "xhigh");
+    await page.fill("#set-model", "claude-3-5-haiku-20241022");
+    assert.ok(await page.locator("#set-thinking").isDisabled());
+    await page.fill("#set-model", "claude-haiku-4-5");
+    assert.deepEqual(await options("#set-thinking"), ["自动", "低", "中", "高"]);
+    if (process.env.SCREENSHOT_THINKING_SETTINGS) {
+      await page.locator("#set-thinking").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: process.env.SCREENSHOT_THINKING_SETTINGS });
+    }
+    await page.selectOption("#set-thinking", "low");
+    await page.click("#btn-save");
+    await page.waitForSelector("#view-main:not(.hidden)");
+    assert.equal(await page.inputValue("#thinking-picker"), "low");
+    assert.equal(JSON.parse(readFileSync(settingsFile, "utf8")).thinking, "low");
+    assert.equal(await askAndWait("较早的模型"), "claude-haiku-4-5 · 思考：低");
+    body = requests.at(-1).body;
+    assert.deepEqual(body.thinking, { type: "enabled", budget_tokens: 2048 });
+    assert.equal(body.output_config, undefined);
+
+    // 选回自动：不发送任何思考参数
+    await page.selectOption("#thinking-picker", "auto");
+    await page.waitForFunction(() => window.sidebar.getSettings().then((i) => i.settings.thinking === "auto"));
+    assert.equal(await askAndWait("自动"), "claude-haiku-4-5");
+    assert.equal(requests.at(-1).body.thinking, undefined);
+  }
+  console.log("✓ 可选择思考等级；接口不接受时自动改用默认方式回答");
+
+  // 9b. 字体和字号：设置页实时预览，返回时还原，保存后生效；主界面可用 Ctrl + = / - / 0 快速调整
+  {
+    const rootStyle = () =>
+      page.evaluate(() => ({
+        size: getComputedStyle(document.documentElement).fontSize,
+        font: getComputedStyle(document.documentElement).getPropertyValue("--font-ui"),
+        body: getComputedStyle(document.querySelector(".msg.assistant .body")).fontSize,
+      }));
+    const settingsFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json");
+    const saved = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+    const waitSize = (px) =>
+      page.waitForFunction((v) => getComputedStyle(document.documentElement).fontSize === v, px, { timeout: 3000 });
+    assert.equal((await rootStyle()).size, "14px");
+    assert.equal((await rootStyle()).body, "14.5px");
+
+    await page.click("#btn-settings");
+    await page.waitForFunction(() => !/正在读取/.test(document.querySelector("#font-hint").textContent), null, { timeout: 5000 });
+    const fontCount = await page.locator("#set-font option").count();
+    console.log(`  字体选项 ${fontCount} 个；${await page.locator("#font-hint").textContent()}`);
+    await page.selectOption("#set-font", "KaiTi");
+    await page.locator("#set-fontsize").fill("18");
+    let st = await rootStyle();
+    assert.equal(st.size, "18px");
+    assert.match(st.font, /KaiTi/);
+    assert.ok(Math.abs(parseFloat(st.body) - (14.5 * 18) / 14) < 0.05, "对话文字应按比例放大");
+    await page.click("#btn-cancel");
+    st = await rootStyle();
+    assert.equal(st.size, "14px", "未保存就返回，应恢复原来的字号");
+    assert.doesNotMatch(st.font, /KaiTi/);
+
+    await page.click("#btn-settings");
+    await page.selectOption("#set-font", "KaiTi");
+    await page.click("#btn-font-larger");
+    await page.click("#btn-font-larger");
+    assert.match(await page.locator("#fontsize-value").textContent(), /^16/);
+    await page.click("#btn-save");
+    await page.waitForSelector("#view-main:not(.hidden)");
+    st = await rootStyle();
+    assert.equal(st.size, "16px");
+    assert.match(st.font, /KaiTi/);
+    assert.equal(saved().fontSize, 16);
+    assert.equal(saved().fontFamily, "KaiTi");
+    console.log("✓ 设置页可选字体、调字号，实时预览，保存后生效");
+
+    await page.click("#followup");
+    await page.keyboard.press("Control+Equal");
+    await page.keyboard.press("Control+Equal");
+    await waitSize("18px");
+    await page.waitForFunction(() => !document.querySelector("#toast").classList.contains("hidden"));
+    await page.keyboard.press("Control+Minus");
+    await waitSize("17px");
+    await page.waitForTimeout(700);
+    assert.equal(saved().fontSize, 17);
+    await page.mouse.move(150, 300);
+    await page.mouse.wheel(0, 100); // 没按 Ctrl：正常滚动，不改字号
+    assert.equal((await rootStyle()).size, "17px");
+    // 真实按键会先经过主进程（before-input-event），用 sendInputEvent 模拟这条路径
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.sendInputEvent({ type: "keyDown", keyCode: "=", modifiers: ["control"] }),
+    );
+    await waitSize("18px");
+    await page.keyboard.press("Control+Digit0");
+    await waitSize("14px");
+    const zoom = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
+    assert.equal(zoom, 1, "页面本身不应被缩放");
+    await page.waitForTimeout(700);
+    assert.equal(saved().fontSize, 14);
+    assert.equal(saved().fontFamily, "KaiTi", "快捷调整只改字号，不动字体");
+    console.log("✓ Ctrl + = / - / 0 快速调整字号并记住");
+
+    // 字号超出范围的异常值不会把界面弄坏
+    const bad = await page.evaluate(() => window.sidebar.saveSettings({ fontSize: 999, fontFamily: "" }));
+    assert.equal(bad.fontSize, 24);
+    await page.evaluate(() => window.sidebar.saveSettings({ fontSize: 14 }));
+  }
+
+  // 9c. 复制内容框和输入框都能拖动上边缘调整高度：互不影响、有上下限、记住、双击恢复
+  {
+    const settingsFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json");
+    const saved = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+    const h = (sel) => page.evaluate((s) => document.querySelector(s).offsetHeight, sel);
+    const drag = async (grip, dy) => {
+      const b = await page.locator(grip).boundingBox();
+      const x = b.x + b.width / 2;
+      const y = b.y + b.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + dy / 2, { steps: 4 });
+      await page.mouse.move(x, y + dy, { steps: 4 });
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+    };
+    const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= 2, `${msg}：${a} ≠ ${b}`);
+    // 上一步直接改了保存的字体，界面还显示着旧字体；先重新加载，让前后量到的默认高度用同一种字体
+    await page.reload();
+    await page.waitForSelector("#view-main:not(.hidden)");
+    await page.waitForTimeout(300);
+    await page.fill("#source", "很长的一段文字。".repeat(120));
+    const src0 = await h("#source");
+    const inp0 = await h("#followup");
+
+    await drag("#grip-source", -100);
+    near(await h("#source"), src0 + 100, "往上拖，复制内容框应变高");
+    assert.equal(await h("#followup"), inp0, "输入框不受影响");
+    await drag("#grip-followup", -80);
+    near(await h("#followup"), inp0 + 80, "往上拖，输入框应变高");
+    near(await h("#source"), src0 + 100, "复制内容框不受影响");
+    await drag("#grip-source", 40);
+    near(await h("#source"), src0 + 60, "往下拖，复制内容框应变矮");
+    near(saved().sourceHeight, src0 + 60, "松手后保存");
+    near(saved().followupHeight, inp0 + 80, "松手后保存");
+    if (process.env.SCREENSHOT_RESIZE) await page.screenshot({ path: process.env.SCREENSHOT_RESIZE });
+
+    // 输入文字、发送后保持拖好的高度
+    await page.fill("#followup", "一行");
+    near(await h("#followup"), inp0 + 80, "输入时保持拖好的高度");
+    await page.fill("#followup", "");
+
+    // 拖到头：对话区和底部按钮始终看得见
+    await drag("#grip-source", -3000);
+    assert.ok((await h("#output")) >= 119, "对话区应保留最小高度");
+    const fits = () =>
+      page.evaluate(() => document.querySelector(".composer").getBoundingClientRect().bottom <= window.innerHeight);
+    assert.ok(await fits(), "输入框不应被挤出窗口");
+    const tall = await h("#source");
+    // 窗口变矮时自动收缩，变回来时恢复
+    const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+    const setSize = (w, ht) =>
+      app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0].setSize(s[0], s[1]), [w, ht]);
+    await setSize(size[0], 560);
+    await page.waitForFunction(() => window.innerHeight <= 560);
+    await page.waitForTimeout(200);
+    assert.ok(await fits(), "窗口变矮后输入框仍应完整显示");
+    assert.ok((await h("#source")) < tall);
+    await setSize(size[0], size[1]);
+    await page.waitForFunction((v) => window.innerHeight >= v, size[1] - 5);
+    await page.waitForTimeout(200);
+    near(await h("#source"), tall, "窗口变回来后恢复高度");
+    await drag("#grip-source", 3000);
+    assert.equal(await h("#source"), 52, "不会小于最小高度");
+
+    // 重新加载界面（相当于重开软件）后仍是上次的高度；双击恢复默认
+    await page.reload();
+    await page.waitForSelector("#view-main:not(.hidden)");
+    await page.waitForTimeout(300);
+    assert.equal(await h("#source"), 52);
+    near(await h("#followup"), inp0 + 80, "重开后保持高度");
+    await page.dblclick("#grip-source");
+    await page.dblclick("#grip-followup");
+    await page.waitForTimeout(200);
+    assert.equal(await h("#source"), src0);
+    assert.equal(await h("#followup"), inp0);
+    assert.equal(saved().sourceHeight, 0);
+    assert.equal(saved().followupHeight, 0);
+    console.log("✓ 两个文本框可上下拖动调整高度，会记住，双击恢复默认");
+  }
 
   // 10. 窗口被隐藏后，再次双击图标（启动第二个实例）应该把已有窗口显示出来
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
@@ -376,7 +780,7 @@ if (!failed) {
     await waitForLog(loginEnv.AI_SIDEBAR_USER_DATA, /剪贴板监听已就绪/);
     await copyFromOtherApp("before login");
     await page.waitForTimeout(1200);
-    assert.equal(await page.textContent("#history-count"), "0");
+    assert.equal(await page.locator("#history-list li").count(), 0);
 
     // 拦截“打开浏览器”，模拟用户在浏览器里登录完成后 Google 跳回本机
     await app2.evaluate(({ shell }) => {

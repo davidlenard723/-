@@ -2,6 +2,7 @@
 // 所有调用都在 Electron 主进程（Node.js）里进行，API key 不会暴露给界面层。
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
+import { fitThinking, thinkingParams } from "../shared/thinking.js";
 
 // 固定的系统提示词，内容不变，便于命中提示词缓存。
 export const SYSTEM_PROMPT = `你是常驻在电脑屏幕侧边栏里的阅读助手，帮助用户翻译、总结和理解他们从任意软件里复制的文字。
@@ -16,13 +17,62 @@ export class RefusalError extends Error {}
  * @param {object} p
  * @param {ReturnType<import("./settings-store.js").getActiveProvider>} p.provider 当前服务商配置（含 key）
  * @param {Array<{role: "user"|"assistant", content: any}>} p.messages 完整对话（Anthropic 格式）
- * @param {"low"|"medium"|"high"} p.effort 思考深度（仅 Claude 官方使用）
+ * @param {"low"|"medium"|"high"} p.effort 用户没有指定思考等级时，这个任务默认的思考深度（仅 Claude 官方使用）
+ * @param {string} p.thinking 用户选择的思考等级："auto" 或 low / medium / high / xhigh / max
  * @param {(delta: string) => void} p.onText 每收到一段文字就回调一次
- * @returns {{ abort: () => void, done: Promise<{ assistantContent: any, text: string, truncated: boolean, servedBy: string }> }}
+ * @returns {{ abort: () => void, done: Promise<{ assistantContent: any, text: string, truncated: boolean, servedBy: string, thinking: string|null, thinkingRejected: string|null }> }}
+ *   thinking：这次回答实际使用的等级；thinkingRejected：刚发现接口不接受、已去掉的等级
  */
-export function startStream({ provider, messages, effort, onText }) {
-  if (provider.type === "openai") return streamOpenAI({ provider, messages, onText });
-  return streamAnthropic({ provider, messages, effort, onText });
+export function startStream({ provider, messages, effort, thinking = "auto", onText }) {
+  const run = provider.type === "openai" ? streamOpenAI : streamAnthropic;
+  const level = fitThinking(thinking, provider.type, provider.model);
+  const key = [provider.id, provider.baseURL, provider.model, level].join("|");
+  const extra = rejectedThinking.has(key) ? null : thinkingParams(level, provider.type, provider.model);
+
+  let started = false;
+  let aborted = false;
+  const attempt = (thinkingExtra) =>
+    run({
+      provider,
+      messages,
+      effort,
+      thinkingExtra,
+      onText: (delta) => {
+        started = true;
+        onText(delta);
+      },
+    });
+  let current = attempt(extra);
+
+  const done = (async () => {
+    try {
+      return { ...(await current.done), thinking: extra ? level : null, thinkingRejected: null };
+    } catch (err) {
+      if (!extra || started || aborted || !mayBeThinkingError(err)) throw err;
+      // 第三方服务不一定认识思考参数：去掉后再试一次，保证能正常回答
+      current = attempt(null);
+      const result = await current.done;
+      rejectedThinking.add(key); // 去掉就成功了，说明确实是思考参数的问题，之后不再发送
+      return { ...result, thinking: null, thinkingRejected: level };
+    }
+  })();
+
+  return {
+    abort: () => {
+      aborted = true;
+      current.abort();
+    },
+    done,
+  };
+}
+
+// 已确认不接受的“服务商 + 模型 + 等级”，只在本次运行期间记住
+const rejectedThinking = new Set();
+
+/** 这个错误是否可能由思考参数引起（中转有时会把上游的 400 包装成其他状态码，所以也看错误内容） */
+function mayBeThinkingError(err) {
+  if (err instanceof RefusalError || err?.status === 401) return false;
+  return err?.status === 400 || err?.status === 422 || /thinking|reasoning|effort|budget|output_config|max_tokens/i.test(err?.message ?? "");
 }
 
 // 用户可以从模型列表里选任意模型，旧模型不认识某些参数，所以按模型决定是否发送
@@ -39,7 +89,7 @@ function anthropicClient(provider) {
   });
 }
 
-function streamAnthropic({ provider, messages, effort, onText }) {
+function streamAnthropic({ provider, messages, effort, thinkingExtra, onText }) {
   const client = anthropicClient(provider);
   const params = {
     model: provider.model,
@@ -50,13 +100,14 @@ function streamAnthropic({ provider, messages, effort, onText }) {
   let stream;
   if (provider.official) {
     const extra = {};
-    if (supportsEffort(provider.model)) extra.output_config = { effort };
+    if (thinkingExtra) Object.assign(extra, thinkingExtra, { max_tokens: params.max_tokens });
+    else if (supportsEffort(provider.model)) extra.output_config = { effort };
     // 服务端拒答回退：主模型因安全策略拒绝时，服务端自动换用默认的回退模型继续回答。只对支持的模型发送。
     if (supportsFallback(provider.model)) Object.assign(extra, { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" });
     stream = client.beta.messages.stream({ ...params, ...extra });
   } else {
-    // 第三方服务只发送最基本的参数，避免对方不认识官方专有参数而报错
-    stream = client.messages.stream(params);
+    // 第三方服务只发送最基本的参数，避免对方不认识官方专有参数而报错；用户选了思考等级时才加上对应参数
+    stream = client.messages.stream({ ...params, ...thinkingExtra });
   }
   stream.on("text", (delta) => onText(delta));
 
@@ -96,13 +147,13 @@ function toOpenAIMessages(messages) {
   ];
 }
 
-function streamOpenAI({ provider, messages, onText }) {
+function streamOpenAI({ provider, messages, thinkingExtra, onText }) {
   const client = new OpenAI({ apiKey: provider.apiKey, baseURL: provider.baseURL || undefined });
   const controller = new AbortController();
 
   const done = (async () => {
     const stream = await client.chat.completions.create(
-      { model: provider.model, messages: toOpenAIMessages(messages), stream: true },
+      { model: provider.model, messages: toOpenAIMessages(messages), stream: true, ...thinkingExtra },
       { signal: controller.signal },
     );
     let text = "";
