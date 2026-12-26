@@ -26,6 +26,8 @@
       <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
       <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+      <symbol id="i-quote" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M10.5 6.2C6.6 7.6 4 10.8 4 14.4c0 2.5 1.5 4.1 3.5 4.1 1.8 0 3.2-1.3 3.2-3.1s-1.2-3-2.9-3c-.3 0-.7 0-.8.1.3-1.7 1.9-3.6 4-4.7zM20 6.2c-3.9 1.4-6.5 4.6-6.5 8.2 0 2.5 1.5 4.1 3.5 4.1 1.8 0 3.2-1.3 3.2-3.1s-1.2-3-2.9-3c-.3 0-.7 0-.8.1.3-1.7 1.9-3.6 4-4.7z"/></symbol>
       <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></symbol>
       <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
@@ -114,6 +116,11 @@
 
       <footer class="composer">
         <div id="grip-followup" class="resize-grip" data-target="followup" role="separator" aria-orientation="horizontal" aria-label="调整输入框的高度" tabindex="0" title="上下拖动调整高度，双击恢复默认"></div>
+        <div id="quote-card" class="quote-card hidden">
+          <svg><use href="#i-quote"/></svg>
+          <div id="quote-text" class="quote-text"></div>
+          <button id="btn-quote-clear" class="icon-btn small" title="取消引用"><svg><use href="#i-x"/></svg></button>
+        </div>
         <textarea id="followup" rows="2" placeholder="输入问题…"></textarea>
         <div class="composer-bar">
           <label class="model-picker" title="切换模型">

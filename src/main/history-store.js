@@ -29,13 +29,21 @@ function writeAll(data) {
   renameSync(tmp, filePath());
 }
 
+function cleanItem(it) {
+  const out = { ...it };
+  for (const key of ["text", "quote"]) {
+    if (typeof out[key] === "string" && out[key].length > MAX_ITEM_CHARS) out[key] = out[key].slice(0, MAX_ITEM_CHARS);
+  }
+  return out;
+}
+
 function cleanPage(p) {
   if (!p || typeof p.id !== "string" || !Array.isArray(p.items)) return null;
   return {
     id: p.id,
     createdAt: Number(p.createdAt) || Date.now(),
     updatedAt: Number(p.updatedAt) || Date.now(),
-    items: p.items.map((it) => (typeof it.text === "string" && it.text.length > MAX_ITEM_CHARS ? { ...it, text: it.text.slice(0, MAX_ITEM_CHARS) } : it)),
+    items: p.items.map(cleanItem),
   };
 }
 

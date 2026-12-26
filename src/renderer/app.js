@@ -50,9 +50,10 @@ const clipHistory = []; // 最近复制的内容（只在内存里，关闭应�
 
 // 历史页面：每次点「新对话」之前的整页内容算一个页面，保存在本机。
 // page = { id, createdAt, updatedAt, items: [...] }，items 依次是：
-//   { t: "user", tag, action, text } | { t: "ai", text, model, truncated, error } | { t: "divider" } | { t: "notice", text } | { t: "error", text }
+//   { t: "user", tag, action, text, quote? } | { t: "ai", text, model, truncated, error } | { t: "divider" } | { t: "notice", text } | { t: "error", text }
 let pages = [];
 let page = null; // 当前页面；还没有任何消息时为 null
+let quote = ""; // 输入框上方正在引用的内容，随下一次提问一起发送
 
 // 每个请求 id 对应的结果卡片和已收到的文字
 const replies = new Map(); // id -> { el, text, frame, item, page }
@@ -115,13 +116,17 @@ function renderState() {
 
   const sc = settings.shortcuts;
   $("btn-hide").title = sc.toggle ? `隐藏（${fmtAcc(sc.toggle)} 可随时呼出）` : "隐藏";
-  const sendHint = settings.sendKey === "ctrlEnter" ? "Ctrl + Enter 发送" : "Enter 发送，Shift + Enter 换行";
-  $("followup").placeholder = `输入问题…（${sendHint}）`;
+  renderPlaceholder();
   $("toolbar-hint").textContent = sc.quickAsk ? `${fmtAcc(sc.quickAsk)} 快速提问` : "";
 
   renderModelPicker();
   renderWelcomeShortcuts();
   fitBoxes();
+}
+
+function renderPlaceholder() {
+  const sendHint = settings.sendKey === "ctrlEnter" ? "Ctrl + Enter 发送" : "Enter 发送，Shift + Enter 换行";
+  $("followup").placeholder = `${quote ? "针对引用的内容提问…" : "输入问题…"}（${sendHint}）`;
 }
 
 function renderModelPicker() {
@@ -149,7 +154,8 @@ function renderWelcomeShortcuts() {
 
 function bindEvents() {
   document.querySelectorAll("[data-action]").forEach((btn) =>
-    btn.addEventListener("click", () => runAction(btn.dataset.action)),
+    // 正在引用某条消息时，按钮处理的是引用的内容
+    btn.addEventListener("click", () => runAction(btn.dataset.action, quote)),
   );
 
   $("btn-send").addEventListener("click", sendFollowup);
@@ -164,6 +170,10 @@ function bindEvents() {
   $("followup").addEventListener("input", autoGrow);
   $("btn-stop").addEventListener("click", () => api.stop());
   $("btn-new").addEventListener("click", clearOutput);
+  $("btn-quote-clear").addEventListener("click", () => {
+    setQuote("");
+    $("followup").focus();
+  });
   $("btn-clip-clear").addEventListener("click", () => {
     $("source").value = "";
     $("clip-label").textContent = "复制任意软件里的文字，会自动出现在这里";
@@ -360,9 +370,9 @@ function addHistory(text, at) {
 
 // ---------- 请求 AI ----------
 
-async function runAction(action) {
-  // 优先处理复制的内容；没有的话处理输入框里的文字
-  let text = $("source").value.trim();
+async function runAction(action, quoted = "") {
+  // 依次处理：引用的内容、复制的内容、输入框里的文字
+  let text = quoted.trim() || $("source").value.trim();
   if (!text && $("followup").value.trim()) {
     text = $("followup").value.trim();
     $("followup").value = "";
@@ -377,6 +387,7 @@ async function runAction(action) {
     openSettings();
     return;
   }
+  if (quoted) setQuote("");
   startDivider();
   addUserMessage(ACTION_LABEL[action], text);
   record({ t: "user", tag: ACTION_LABEL[action], action, text });
@@ -385,16 +396,20 @@ async function runAction(action) {
 
 async function sendFollowup() {
   const text = $("followup").value.trim();
-  if (!text) return;
+  if (!text) {
+    $("followup").focus();
+    return;
+  }
   if (!settings.hasApiKey) {
     openSettings();
     return;
   }
+  const quoted = quote;
   $("followup").value = "";
-  autoGrow();
-  addUserMessage(null, text);
-  record({ t: "user", tag: null, action: "chat", text });
-  await ask("chat", text);
+  setQuote("");
+  addUserMessage(null, text, quoted);
+  record({ t: "user", tag: null, action: "chat", text, ...(quoted ? { quote: quoted } : {}) });
+  await ask("chat", text, quoted);
 }
 
 function assistantEl(model) {
@@ -408,24 +423,76 @@ function assistantEl(model) {
   return replyEl;
 }
 
-// 回答下方的“复制”按钮和截断提示
+// 只有图标的小按钮，鼠标移上去显示深色文字提示
+function actionButton(name, iconId, label, onClick) {
+  const btn = el("button", `ghost act act-${name}`);
+  const setLabel = (text) => {
+    btn.dataset.tip = text;
+    btn.setAttribute("aria-label", text);
+  };
+  setLabel(label);
+  btn.appendChild(icon(iconId));
+  btn.addEventListener("click", () => onClick(btn, setLabel));
+  return btn;
+}
+
+// 每条消息下方的「复制」「引用」按钮，提问和回答都有
+function messageActions(text) {
+  const box = el("div", "actions");
+  let timer = 0;
+  box.appendChild(
+    actionButton("copy", "i-copy", "复制", async (btn, setLabel) => {
+      await api.copy(text);
+      const show = (iconId, label, done) => {
+        btn.replaceChildren(icon(iconId));
+        setLabel(label);
+        btn.classList.toggle("done", done);
+      };
+      show("i-check", "已复制", true);
+      clearTimeout(timer);
+      timer = setTimeout(() => show("i-copy", "复制", false), 1200);
+    }),
+  );
+  box.appendChild(
+    actionButton("quote", "i-quote", "引用", () => {
+      setQuote(text);
+      $("followup").focus();
+    }),
+  );
+  return box;
+}
+
+// 引用的预览：去掉加粗、标题、列表等 Markdown 符号，压成一段（发送时仍用原文）
+function quotePreview(text) {
+  return text
+    .replace(/\*\*/g, "")
+    .replace(/^\s*(?:#{1,6}|[-*])\s+/gm, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
+/** 设置（或用空字符串取消）输入框上方的引用。 */
+function setQuote(text) {
+  quote = text.trim();
+  const stick = isNearBottom();
+  $("quote-text").textContent = quotePreview(quote);
+  $("quote-text").title = quote.slice(0, 500);
+  $("quote-card").classList.toggle("hidden", !quote);
+  renderPlaceholder();
+  autoGrow(); // 引用占了高度，重新分配两个文本框和对话区的空间
+  if (stick) scrollToBottom(true);
+}
+
+// 回答下方的操作按钮和截断提示
 function addReplyMeta(replyEl, text, truncated) {
   const meta = el("div", "meta");
-  const copyBtn = el("button", "ghost");
-  copyBtn.appendChild(icon("i-copy"));
-  const copyText = el("span", "", "复制");
-  copyBtn.appendChild(copyText);
-  copyBtn.addEventListener("click", async () => {
-    await api.copy(text);
-    copyText.textContent = "已复制";
-    setTimeout(() => (copyText.textContent = "复制"), 1200);
-  });
-  meta.appendChild(copyBtn);
+  meta.appendChild(messageActions(text));
   if (truncated) meta.appendChild(el("span", "", "回答太长被截断了，可以追问“继续”。"));
   replyEl.appendChild(meta);
 }
 
-async function ask(action, text) {
+async function ask(action, text, quoted = "") {
   $("empty-tip").classList.add("hidden");
   const replyEl = assistantEl(settings.model);
   replyEl.classList.add("streaming");
@@ -436,7 +503,7 @@ async function ask(action, text) {
   const item = { t: "ai", text: "", model: settings.model };
   const itemPage = record(item, false); // 回答完成后再保存
 
-  const id = await api.ask(action, text);
+  const id = await api.ask(action, text, quoted);
   replies.set(id, { el: replyEl, text: "", frame: 0, item, page: itemPage });
   if (earlyDeltas.has(id)) {
     appendDelta(id, earlyDeltas.get(id));
@@ -523,11 +590,16 @@ function setBusy(b) {
 
 // ---------- 对话区 ----------
 
-function addUserMessage(tag, text) {
+function addUserMessage(tag, text, quoted = "") {
   $("empty-tip").classList.add("hidden");
   const m = el("div", "msg user");
   const bubble = el("div", "bubble");
   if (tag) bubble.appendChild(el("span", "tag", tag));
+  if (quoted) {
+    const q = el("div", "quoted", quotePreview(quoted));
+    q.title = quoted.slice(0, 500);
+    bubble.appendChild(q);
+  }
   const body = el("div", "text", text);
   bubble.appendChild(body);
   if (text.length > COLLAPSE_CHARS) {
@@ -540,6 +612,7 @@ function addUserMessage(tag, text) {
     bubble.appendChild(more);
   }
   m.appendChild(bubble);
+  m.appendChild(messageActions(text));
   $("output").appendChild(m);
 }
 
@@ -561,6 +634,7 @@ function clearOutput() {
   if (busy) api.stop();
   api.reset();
   page = null;
+  setQuote("");
   clearView();
 }
 
@@ -666,9 +740,10 @@ function openPage(id) {
   if (busy) api.stop();
   // 页面对象复制一份，之后在这一页上的新消息会更新同一条历史
   page = { ...p, items: p.items.map((it) => ({ ...it })) };
+  setQuote("");
   clearView();
   for (const it of page.items) {
-    if (it.t === "user") addUserMessage(it.tag, it.text);
+    if (it.t === "user") addUserMessage(it.tag, it.text, it.quote);
     else if (it.t === "divider") $("output").appendChild(el("div", "divider", "新任务"));
     else if (it.t === "notice") $("output").appendChild(el("div", "msg notice", it.text));
     else if (it.t === "error") $("output").appendChild(el("div", "msg error", it.text));
@@ -696,7 +771,7 @@ function openPage(id) {
     if (it.t !== "user") continue;
     if (it.action !== "chat") turns.length = 0;
     const reply = page.items.slice(i + 1).find((x) => x.t === "ai" || x.t === "user");
-    if (reply?.t === "ai" && reply.text && !reply.error) turns.push({ action: it.action, text: it.text, reply: reply.text });
+    if (reply?.t === "ai" && reply.text && !reply.error) turns.push({ action: it.action, text: it.text, quote: it.quote, reply: reply.text });
   }
   api.restore(turns);
 }

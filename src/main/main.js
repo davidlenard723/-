@@ -9,7 +9,7 @@ import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervisor.js";
-import { translatePrompt, summarizePrompt, explainPrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
+import { translatePrompt, summarizePrompt, explainPrompt, quotePrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
 import { loadPages, savePage, deletePage, clearPages } from "./history-store.js";
 
 const SIDEBAR_WIDTH = 420;
@@ -291,14 +291,18 @@ let taskQueue = Promise.resolve();
 
 const EFFORT = { translate: "low", summarize: "medium", explain: "medium", chat: "medium" };
 
-function buildUserContent(action, text, targetLang) {
-  if (action === "chat") return { content: text, clipped: false };
+function buildUserContent(action, text, targetLang, quote) {
+  if (action === "chat") {
+    if (!quote) return { content: text, clipped: false };
+    const q = clip(quote);
+    return { content: quotePrompt(text, q.text), clipped: q.clipped };
+  }
   const c = clip(text);
   const make = { translate: translatePrompt, summarize: summarizePrompt, explain: explainPrompt }[action];
   return { content: make(c.text, targetLang), clipped: c.clipped };
 }
 
-async function runTask(id, action, text) {
+async function runTask(id, action, text, quote) {
   // 排队期间又来了更新的请求，这个就不用再发了
   if (id !== seq) {
     send("ai:error", { id, message: "已被新的请求取代。", cancelled: true });
@@ -321,7 +325,7 @@ async function runTask(id, action, text) {
 
   // 翻译/总结/解释都开启一段新对话；“追问”接着当前对话继续
   if (action !== "chat") conversation = [];
-  const { content, clipped } = buildUserContent(action, text, settings.targetLang);
+  const { content, clipped } = buildUserContent(action, text, settings.targetLang, quote);
   if (clipped) {
     send("ai:notice", { id, message: `内容过长，只发送了前 ${MAX_INPUT_CHARS.toLocaleString()} 个字符。` });
   }
@@ -405,11 +409,11 @@ function registerIpc() {
     return { ok: true };
   });
 
-  ipcMain.handle("ai:ask", (_e, { action, text }) => {
+  ipcMain.handle("ai:ask", (_e, { action, text, quote }) => {
     const id = ++seq;
     // 新请求会先停掉正在进行的旧请求
     active?.abort();
-    taskQueue = taskQueue.then(() => runTask(id, action, text)).catch(() => {});
+    taskQueue = taskQueue.then(() => runTask(id, action, text, quote)).catch(() => {});
     return id;
   });
 
@@ -425,7 +429,7 @@ function registerIpc() {
     for (const t of Array.isArray(turns) ? turns : []) {
       if (typeof t?.text !== "string" || typeof t?.reply !== "string" || !t.reply) continue;
       const action = ["translate", "summarize", "explain"].includes(t.action) ? t.action : "chat";
-      restored.push({ role: "user", content: buildUserContent(action, t.text, lang).content });
+      restored.push({ role: "user", content: buildUserContent(action, t.text, lang, typeof t.quote === "string" ? t.quote : "").content });
       restored.push({ role: "assistant", content: t.reply });
     }
     taskQueue = taskQueue.then(() => {

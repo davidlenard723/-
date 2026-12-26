@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld("sidebar", {
   cancelLogin: () => ipcRenderer.invoke("auth:cancel"),
   logout: () => ipcRenderer.invoke("auth:logout"),
 
-  ask: (action, text) => ipcRenderer.invoke("ai:ask", { action, text }),
+  ask: (action, text, quote) => ipcRenderer.invoke("ai:ask", { action, text, quote }),
   stop: () => ipcRenderer.invoke("ai:stop"),
   reset: () => ipcRenderer.invoke("ai:reset"),
   restore: (turns) => ipcRenderer.invoke("ai:restore", turns),

@@ -190,6 +190,84 @@ try {
   assert.equal(await page.locator("#history-list li").count(), 1);
   console.log("✓ 复制结果到剪贴板，且不会重复显示");
 
+  // 4b. 每条提问和回答下方都有「复制」「引用」；引用放到输入框上方，随下一次提问发送
+  {
+    const count = (sel) => page.locator(sel).count();
+    assert.equal(await count(".msg.user .act-copy"), 2);
+    assert.equal(await count(".msg.user .act-quote"), 2);
+    assert.equal(await count(".msg.assistant .act-quote"), 2);
+    await page.waitForTimeout(1300); // 等上一步的“已复制”提示消失
+    const userCopy = page.locator(".msg.user .act-copy").first();
+    await userCopy.click();
+    await page.waitForFunction(() => document.querySelector(".msg.user .act-copy").dataset.tip === "已复制");
+    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), copied);
+    await page.waitForFunction(() => document.querySelector(".msg.user .act-copy").dataset.tip === "复制");
+
+    // 引用 → 取消
+    await page.locator(".msg.user .act-quote").first().click();
+    await page.waitForSelector("#quote-card:not(.hidden)");
+    assert.equal(await page.textContent("#quote-text"), copied);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "followup", "引用后光标应在输入框里");
+    await page.press("#followup", "Enter"); // 还没输入问题：不发送
+    assert.equal(requests.length, 2);
+    if (process.env.SCREENSHOT_QUOTE) {
+      await page.locator(".msg.user .act-quote").first().hover();
+      await page.screenshot({ path: process.env.SCREENSHOT_QUOTE });
+    }
+    await page.click("#btn-quote-clear");
+    assert.ok(await page.locator("#quote-card").isHidden());
+
+    // 引用回答并提问
+    await page.locator(".msg.assistant .act-quote").first().click();
+    await page.fill("#followup", "这句是什么语气");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 3, null, { timeout: 10000 });
+    const sent = requests.at(-1).body.messages.at(-1).content;
+    assert.match(sent, /<material>\n\*\*你好，世界。\*\*[\s\S]*<\/material>\n\n这句是什么语气$/);
+    assert.ok(await page.locator("#quote-card").isHidden(), "发送后引用应清空");
+    assert.match(await page.locator(".msg.user .quoted").last().textContent(), /你好，世界/);
+
+    // 正在引用时点「总结」：处理引用的内容，而不是复制框里的内容
+    await page.locator(".msg.user .act-quote").last().click();
+    await page.click('[data-action="summarize"]');
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 4, null, { timeout: 10000 });
+    assert.match(requests.at(-1).body.messages[0].content, /总结[\s\S]*<material>\n这句是什么语气\n<\/material>/);
+    assert.ok(await page.locator("#quote-card").isHidden());
+
+    // 历史里恢复的页面：引用还在，按钮可用，接着追问时带上引用
+    await page.locator(".msg.assistant .act-quote").first().click();
+    await page.fill("#followup", "再引用一次");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 5, null, { timeout: 10000 });
+    await page.click("#btn-new");
+    await page.click("#btn-history");
+    await page.locator("#page-list li.page").first().click();
+    await page.waitForSelector("#history.hidden", { state: "attached" });
+    assert.equal(await count(".msg.user .quoted"), 2);
+    assert.equal(await count(".act-quote"), 10);
+    await page.fill("#followup", "继续");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 6, null, { timeout: 10000 });
+    const restored = requests.at(-1).body.messages;
+    assert.equal(restored.length, 5);
+    assert.match(restored[2].content, /<material>\n\*\*你好，世界。\*\*[\s\S]*再引用一次$/);
+
+    // 后面的步骤按原来的页面数和消息数检查，这里清理掉本段产生的内容
+    await page.evaluate(() => window.sidebar.clearPages());
+    await page.reload();
+    await page.waitForSelector("#view-main:not(.hidden)");
+    await page.evaluate(() => window.sidebar.reset());
+    requests.length = 0;
+    await copyFromOtherApp(copied + " ");
+    await page.waitForFunction((t) => document.querySelector("#source").value.trim() === t, copied, { timeout: 10000 });
+    await page.click('[data-action="translate"]');
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 1, null, { timeout: 10000 });
+    await page.fill("#followup", "再简短一点");
+    await page.press("#followup", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".msg.assistant .meta").length === 2, null, { timeout: 10000 });
+  }
+  console.log("✓ 提问和回答都能复制、引用，引用的内容会随提问发送");
+
   // 5. 暂停监听后复制不再显示
   await page.click("#btn-watch");
   await page.waitForFunction(() => document.querySelector("#watch-state").textContent === "已暂停");

@@ -141,7 +141,7 @@ kbd {
 
 .msg { margin-bottom: 16px; line-height: 1.7; word-wrap: break-word; }
 
-.msg.user { display: flex; justify-content: flex-end; }
+.msg.user { display: flex; flex-direction: column; align-items: flex-end; }
 .msg.user .bubble {
   max-width: 88%;
   background: var(--bubble);
@@ -184,6 +184,41 @@ kbd {
 .msg .meta { display: flex; gap: 8px; align-items: center; margin-top: 6px; font-size: calc(12rem / 14); color: var(--muted); }
 .msg .meta button { padding: 3px 8px; font-size: calc(12rem / 14); }
 .msg .meta svg { width: 14px; height: 14px; }
+
+/* 消息下方的复制、引用按钮 */
+.actions { display: flex; gap: 2px; }
+.msg.user .actions { margin-top: 4px; }
+.msg .actions .act { position: relative; padding: 5px; line-height: 1; }
+.msg .actions .act svg { width: calc(16rem / 14); height: calc(16rem / 14); }
+.act.done { color: var(--ok); }
+.act:is(:hover, :focus-visible, .done)::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1e202c;
+  color: #fff;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: calc(12rem / 14);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+/* 靠边的按钮：提示往里对齐，不超出对话区 */
+.msg.user .act:last-child::after { left: auto; right: 0; transform: none; }
+.msg.assistant .act:first-child::after { left: 0; transform: none; }
+
+/* 提问气泡里的引用内容 */
+.msg.user .quoted {
+  border-left: 3px solid var(--accent);
+  padding-left: 8px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: calc(12.5rem / 14);
+}
+.quoted, .quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 
 .typing::after { content: "●●●"; letter-spacing: 2px; color: var(--accent); animation: pulse 1.2s infinite; font-size: calc(10rem / 14); }
 @keyframes pulse { 50% { opacity: 0.3; } }
@@ -334,6 +369,21 @@ body.resizing, body.resizing * { cursor: ns-resize !important; user-select: none
   background: none;
   box-shadow: none !important;
 }
+/* 输入框上方正在引用的内容 */
+.quote-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--bubble);
+  border-radius: 10px;
+  padding: 7px 8px 7px 10px;
+  margin: 2px 4px 8px 0;
+  font-size: calc(12.5rem / 14);
+  line-height: 1.55;
+  color: var(--muted);
+}
+.quote-card > svg { color: var(--accent); margin-top: 2px; }
+.quote-text { flex: 1; min-width: 0; }
 .composer-bar { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .model-picker {
   display: inline-flex;
