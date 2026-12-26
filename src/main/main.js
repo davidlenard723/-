@@ -10,6 +10,7 @@ import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervisor.js";
 import { translatePrompt, summarizePrompt, explainPrompt, quotePrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
+import { THINKING_LABELS } from "../shared/thinking.js";
 import { loadPages, savePage, deletePage, clearPages } from "./history-store.js";
 
 const SIDEBAR_WIDTH = 420;
@@ -335,6 +336,7 @@ async function runTask(id, action, text, quote) {
     provider,
     messages: conversation,
     effort: EFFORT[action] ?? "medium",
+    thinking: settings.thinking,
     onText: (delta) => send("ai:delta", { id, text: delta }),
   });
 
@@ -345,7 +347,14 @@ async function runTask(id, action, text, quote) {
     // 回复内容放回历史，追问时一并发送（Claude 官方会保留思考块等完整内容）
     conversation.push({ role: "assistant", content: result.assistantContent });
     const fellBack = provider.official && result.servedBy && result.servedBy !== provider.model;
-    send("ai:done", { id, truncated: result.truncated, servedBy: fellBack ? result.servedBy : null });
+    if (result.thinkingRejected) {
+      log(`[警告] 接口不接受思考等级 ${result.thinkingRejected}`, { provider: provider.id, model: provider.model });
+      send("ai:notice", {
+        id,
+        message: `当前接口或模型不支持思考等级「${THINKING_LABELS[result.thinkingRejected]}」，已改用模型默认的方式回答。`,
+      });
+    }
+    send("ai:done", { id, truncated: result.truncated, servedBy: fellBack ? result.servedBy : null, thinking: result.thinking });
   } catch (err) {
     // 这次没有得到完整回复，把刚加入的提问撤回，保持对话历史有效
     conversation.pop();

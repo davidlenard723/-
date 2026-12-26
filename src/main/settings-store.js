@@ -4,6 +4,7 @@ import { app, safeStorage } from "electron";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { PROVIDERS, getProvider } from "./providers.js";
+import { THINKING_LEVELS } from "../shared/thinking.js";
 
 export const LANGUAGES = [
   "简体中文",
@@ -28,6 +29,7 @@ export const DEFAULT_SHORTCUTS = {
 
 export const DEFAULTS = {
   provider: "anthropic", // 当前使用的服务商 id，见 providers.js
+  thinking: "auto", // 思考等级：auto | low | medium | high | xhigh | max，见 shared/thinking.js
   targetLang: "简体中文",
   autoAction: "none", // 复制后自动操作：none | translate | summarize | explain
   popupOnCopy: true, // 复制时如果侧边栏是隐藏的，自动弹出（不抢焦点）
@@ -118,6 +120,7 @@ export function getPublicSettings() {
   out.fontSize = clampFontSize(out.fontSize);
   out.fontFamily = typeof out.fontFamily === "string" ? out.fontFamily : "";
   for (const k of ["sourceHeight", "followupHeight"]) out[k] = cleanBoxHeight(out[k]);
+  if (!THINKING_LEVELS.includes(out.thinking)) out.thinking = "auto";
   out.providers = PROVIDERS.map((p) => providerConfig(raw, p.id));
   const current = providerConfig(raw, out.provider);
   out.model = current.model;

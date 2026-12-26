@@ -128,6 +128,11 @@
             <select id="model-picker"></select>
             <svg class="chev"><use href="#i-chevron"/></svg>
           </label>
+          <label class="model-picker thinking-picker" title="思考等级">
+            <span>思考</span>
+            <select id="thinking-picker" aria-label="思考等级"></select>
+            <svg class="chev"><use href="#i-chevron"/></svg>
+          </label>
           <span class="spacer"></span>
           <button id="btn-stop" class="round danger hidden" title="停止生成"><svg><use href="#i-stop"/></svg></button>
           <button id="btn-send" class="round primary" title="发送"><svg><use href="#i-send"/></svg></button>
@@ -182,6 +187,11 @@
           </div>
           <input id="model-search" type="text" class="hidden" autocomplete="off" placeholder="搜索模型…" />
           <ul id="model-list" class="model-list"></ul>
+          <label class="field">
+            <span>思考等级</span>
+            <select id="set-thinking"></select>
+            <small id="thinking-hint" class="muted"></small>
+          </label>
         </div>
 
         <div class="card">

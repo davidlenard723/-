@@ -394,12 +394,14 @@ body.resizing, body.resizing * { cursor: ns-resize !important; user-select: none
   padding: 3px 8px;
   font-size: calc(12rem / 14);
   color: var(--muted);
-  max-width: 70%;
+  min-width: 0;
   position: relative;
   cursor: pointer;
 }
+.thinking-picker { flex-shrink: 0; }
+.thinking-picker.off { opacity: 0.55; }
 .model-picker:hover { color: var(--accent); }
-.model-picker svg { width: 14px; height: 14px; }
+.model-picker svg { width: 14px; height: 14px; flex-shrink: 0; }
 .model-picker select {
   appearance: none;
   border: none;
@@ -462,6 +464,7 @@ body.resizing, body.resizing * { cursor: ns-resize !important; user-select: none
   justify-content: space-between;
 }
 .model-list li:hover { background: var(--accent-soft); }
+.model-list + .field { margin-top: 12px; }
 .model-list li.selected { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .model-list li.selected::after { content: "✓"; }
 

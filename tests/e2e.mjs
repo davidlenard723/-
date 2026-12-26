@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { countText } from "../src/renderer/count.js";
+import { fitThinking, thinkingLevels, thinkingParams } from "../src/shared/thinking.js";
 
 // 0. 字数统计：和 Word 的“字数”同一口径
 for (const [text, words] of [
@@ -30,7 +31,37 @@ for (const [text, words] of [
 assert.equal(countText("a b\n𠮷。").chars, 6);
 console.log("✓ 字数统计：英文按单词、中文按字");
 
+// 0b. 思考等级：每个模型可选的等级，以及换算出的请求参数
+for (const [type, model, levels] of [
+  ["anthropic", "claude-opus-5-5", "low medium high xhigh max"],
+  ["anthropic", "anthropic/claude-opus-4.7", "low medium high xhigh max"],
+  ["anthropic", "claude-sonnet-4-6", "low medium high max"],
+  ["anthropic", "claude-sonnet-4-5-20250929", "low medium high"],
+  ["anthropic", "claude-opus-4-20250514", "low medium high"],
+  ["anthropic", "claude-3-7-sonnet-20250219", "low medium high"],
+  ["anthropic", "claude-3-5-sonnet-20241022", ""],
+  ["openai", "gpt-4o", ""],
+  ["openai", "gpt-5", "low medium high"],
+  ["openai", "gpt-5.4", "low medium high xhigh"],
+  ["openai", "deepseek-reasoner", "low high max"],
+  ["openai", "", ""],
+]) {
+  assert.equal(thinkingLevels(type, model).join(" "), levels, `思考等级：${model}`);
+}
+assert.equal(fitThinking("max", "anthropic", "claude-haiku-4-5"), "high", "不支持的等级应降到最接近的一档");
+assert.equal(fitThinking("high", "openai", "gpt-4o"), "auto");
+assert.equal(thinkingParams("auto", "anthropic", "claude-opus-5-5"), null);
+for (const level of ["low", "medium", "high"]) {
+  const p = thinkingParams(level, "anthropic", "claude-haiku-4-5-20251001");
+  assert.equal(p.thinking.type, "enabled");
+  assert.ok(p.thinking.budget_tokens >= 1024 && p.thinking.budget_tokens < p.max_tokens);
+}
+assert.deepEqual(thinkingParams("high", "openai", "gpt-5.4"), { reasoning_effort: "high" });
+assert.equal(thinkingParams("low", "openai", "qwen-plus").enable_thinking, true);
+console.log("✓ 思考等级：按模型列出可选等级并换算参数");
+
 const requests = [];
+let rejectThinking = false; // 模拟不认识思考参数的第三方中转
 const tokenRequests = [];
 
 function sse(res, events) {
@@ -65,6 +96,10 @@ const server = http.createServer((req, res) => {
     if (req.method === "POST" && url.pathname === "/v1/messages") {
       const json = JSON.parse(body);
       requests.push({ headers: req.headers, body: json });
+      if (rejectThinking && (json.thinking || json.output_config)) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Extra inputs are not permitted" } }));
+      }
       const n = requests.length;
       const text = n === 1 ? "**你好，世界。**\n\n- 这是一个测试。" : "这是追问的回答。";
       return sse(res, fakeReply(text, json.model));
@@ -394,7 +429,79 @@ try {
   assert.equal(relay.body.fallbacks, undefined);
   assert.equal(relay.body.output_config, undefined);
   assert.equal(relay.headers["anthropic-beta"], undefined);
+  assert.equal(relay.body.thinking, undefined);
   console.log("✓ Anthropic 兼容的第三方中转可用");
+
+  // 9a. 思考等级：输入框旁和设置页都能选，随模型变化；中转不接受时自动去掉，仍能正常回答
+  {
+    const settingsFile = path.join(mainEnv.AI_SIDEBAR_USER_DATA, "settings.json");
+    const options = (sel) => page.locator(`${sel} option`).allTextContents();
+    const askAndWait = async (text) => {
+      const n = await page.locator(".msg.assistant .meta").count();
+      await page.fill("#followup", text);
+      await page.press("#followup", "Enter");
+      await page.waitForFunction((c) => document.querySelectorAll(".msg.assistant .meta").length === c, n + 1, { timeout: 10000 });
+      return page.locator(".msg.assistant .badge.model").last().textContent();
+    };
+    assert.equal(await page.inputValue("#thinking-picker"), "auto");
+    assert.deepEqual(await options("#thinking-picker"), ["自动", "低", "中", "高", "极高", "最高"]);
+    await page.selectOption("#thinking-picker", "high");
+    await page.waitForFunction(() => window.sidebar.getSettings().then((i) => i.settings.thinking === "high"));
+    assert.equal(await askAndWait("思考一下"), "claude-opus-5-5 · 思考：高");
+    let body = requests.at(-1).body;
+    assert.deepEqual(body.thinking, { type: "adaptive" });
+    assert.deepEqual(body.output_config, { effort: "high" });
+    assert.equal(body.max_tokens, 64000);
+    assert.equal(body.fallbacks, undefined, "仍然不发送其他官方专有参数");
+    if (process.env.SCREENSHOT_THINKING) await page.screenshot({ path: process.env.SCREENSHOT_THINKING });
+
+    // 中转不接受：去掉参数重试，提示一次，之后不再重复试错
+    rejectThinking = true;
+    await page.selectOption("#thinking-picker", "xhigh");
+    await page.waitForFunction(() => window.sidebar.getSettings().then((i) => i.settings.thinking === "xhigh"));
+    let before = requests.length;
+    assert.equal(await askAndWait("再想想"), "claude-opus-5-5", "没有用上思考等级时不应显示等级");
+    assert.equal(requests.length, before + 2);
+    body = requests.at(-1).body;
+    assert.equal(body.thinking, undefined);
+    assert.equal(body.output_config, undefined);
+    assert.equal(body.max_tokens, 16000);
+    assert.match(await page.locator(".msg.notice").last().textContent(), /不支持思考等级「极高」/);
+    const notices = await page.locator(".msg.notice").count();
+    before = requests.length;
+    await askAndWait("继续");
+    assert.equal(requests.length, before + 1);
+    assert.equal(await page.locator(".msg.notice").count(), notices);
+    rejectThinking = false;
+
+    // 设置页：可选等级跟着模型名变；没有思考等级的模型变灰；保存后两处一致
+    await page.click("#btn-settings");
+    assert.equal(await page.inputValue("#set-thinking"), "xhigh");
+    await page.fill("#set-model", "claude-3-5-haiku-20241022");
+    assert.ok(await page.locator("#set-thinking").isDisabled());
+    await page.fill("#set-model", "claude-haiku-4-5");
+    assert.deepEqual(await options("#set-thinking"), ["自动", "低", "中", "高"]);
+    if (process.env.SCREENSHOT_THINKING_SETTINGS) {
+      await page.locator("#set-thinking").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: process.env.SCREENSHOT_THINKING_SETTINGS });
+    }
+    await page.selectOption("#set-thinking", "low");
+    await page.click("#btn-save");
+    await page.waitForSelector("#view-main:not(.hidden)");
+    assert.equal(await page.inputValue("#thinking-picker"), "low");
+    assert.equal(JSON.parse(readFileSync(settingsFile, "utf8")).thinking, "low");
+    assert.equal(await askAndWait("较早的模型"), "claude-haiku-4-5 · 思考：低");
+    body = requests.at(-1).body;
+    assert.deepEqual(body.thinking, { type: "enabled", budget_tokens: 2048 });
+    assert.equal(body.output_config, undefined);
+
+    // 选回自动：不发送任何思考参数
+    await page.selectOption("#thinking-picker", "auto");
+    await page.waitForFunction(() => window.sidebar.getSettings().then((i) => i.settings.thinking === "auto"));
+    assert.equal(await askAndWait("自动"), "claude-haiku-4-5");
+    assert.equal(requests.at(-1).body.thinking, undefined);
+  }
+  console.log("✓ 可选择思考等级；接口不接受时自动改用默认方式回答");
 
   // 9b. 字体和字号：设置页实时预览，返回时还原，保存后生效；主界面可用 Ctrl + = / - / 0 快速调整
   {

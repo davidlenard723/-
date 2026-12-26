@@ -1,6 +1,7 @@
 // 侧边栏界面逻辑。和系统、AI 接口的交互都通过 preload 暴露的 window.sidebar 完成。
 import { countText } from "./count.js";
 import { renderMarkdown } from "./markdown.js";
+import { THINKING_LABELS, fitThinking, thinkingLevels } from "../shared/thinking.js";
 
 const api = window.sidebar;
 const $ = (id) => document.getElementById(id);
@@ -50,7 +51,7 @@ const clipHistory = []; // 最近复制的内容（只在内存里，关闭应�
 
 // 历史页面：每次点「新对话」之前的整页内容算一个页面，保存在本机。
 // page = { id, createdAt, updatedAt, items: [...] }，items 依次是：
-//   { t: "user", tag, action, text, quote? } | { t: "ai", text, model, truncated, error } | { t: "divider" } | { t: "notice", text } | { t: "error", text }
+//   { t: "user", tag, action, text, quote? } | { t: "ai", text, model, thinking, truncated, error } | { t: "divider" } | { t: "notice", text } | { t: "error", text }
 let pages = [];
 let page = null; // 当前页面；还没有任何消息时为 null
 let quote = ""; // 输入框上方正在引用的内容，随下一次提问一起发送
@@ -135,7 +136,24 @@ function renderModelPicker() {
   fillSelect($("model-picker"), models.map((m) => [m, m]));
   $("model-picker").value = settings.model;
   $("model-picker").title = `${p.name} · ${settings.model}（点击切换模型）`;
+
+  const has = fillThinking($("thinking-picker"), settings.thinking, p.type, settings.model);
+  const box = $("thinking-picker").closest(".thinking-picker");
+  box.classList.toggle("off", !has);
+  box.title = has ? "思考等级：越高回答越仔细，但更慢、费用更高" : "这个模型没有思考等级可选";
 }
+
+/** 按模型支持的等级填充下拉框，返回这个模型是否有等级可选。 */
+function fillThinking(select, level, type, model) {
+  const levels = thinkingLevels(type, model);
+  fillSelect(select, ["auto", ...levels].map((l) => [l, THINKING_LABELS[l]]));
+  select.value = fitThinking(level, type, model);
+  select.disabled = !levels.length;
+  return levels.length > 0;
+}
+
+// 回答标题里的模型标签：实际用了某个思考等级时一并显示
+const modelLabel = (model, thinking) => (thinking ? `${model} · 思考：${THINKING_LABELS[thinking] ?? thinking}` : model);
 
 function renderWelcomeShortcuts() {
   const ul = $("welcome-shortcuts");
@@ -202,6 +220,10 @@ function bindEvents() {
     settings = await api.saveSettings({ model: e.target.value });
     renderState();
   });
+  $("thinking-picker").addEventListener("change", async (e) => {
+    settings = await api.saveSettings({ thinking: e.target.value });
+    renderState();
+  });
 
   $("btn-watch").addEventListener("click", () => api.setWatching(!watching));
   $("btn-pin").addEventListener("click", async () => {
@@ -226,6 +248,7 @@ function bindEvents() {
   $("btn-models").addEventListener("click", fetchModels);
   $("model-search").addEventListener("input", () => renderModelList());
   $("set-model").addEventListener("input", () => renderModelList());
+  $("set-thinking").addEventListener("change", (e) => (thinkingDraft = e.target.value));
   $("set-provider").addEventListener("change", (e) => fillProviderForm(e.target.value, true));
   $("btn-logs").addEventListener("click", () => api.openLogs());
   $("set-font").addEventListener("change", (e) => {
@@ -529,16 +552,16 @@ function appendDelta(id, delta) {
   }
 }
 
-function onDone({ id, truncated, servedBy }) {
+function onDone({ id, truncated, servedBy, thinking }) {
   const r = replies.get(id);
   if (!r) return;
   cancelAnimationFrame(r.frame);
   r.el.querySelector(".body").innerHTML = renderMarkdown(r.text);
   r.el.classList.remove("streaming");
-  if (servedBy) r.el.querySelector(".badge.model").textContent = servedBy;
+  r.el.querySelector(".badge.model").textContent = modelLabel(servedBy || r.item.model, thinking);
   addReplyMeta(r.el, r.text, truncated);
 
-  Object.assign(r.item, { text: r.text, truncated: Boolean(truncated) }, servedBy ? { model: servedBy } : {});
+  Object.assign(r.item, { text: r.text, truncated: Boolean(truncated) }, servedBy ? { model: servedBy } : {}, thinking ? { thinking } : {});
   persist(r.page);
   finishRequest(id);
 }
@@ -748,7 +771,7 @@ function openPage(id) {
     else if (it.t === "notice") $("output").appendChild(el("div", "msg notice", it.text));
     else if (it.t === "error") $("output").appendChild(el("div", "msg error", it.text));
     else if (it.t === "ai") {
-      const replyEl = assistantEl(it.model ?? "");
+      const replyEl = assistantEl(modelLabel(it.model ?? "", it.thinking));
       const body = replyEl.querySelector(".body");
       if (it.text) {
         body.innerHTML = renderMarkdown(it.text);
@@ -816,6 +839,7 @@ function renderAccount() {
 // ---------- 设置 ----------
 
 let modelOptions = []; // 设置页模型列表
+let thinkingDraft = "auto"; // 设置页里正在选择的思考等级
 
 function fillProviderForm(providerId, autoFetch = false) {
   const p = settings.providers.find((x) => x.id === providerId);
@@ -867,6 +891,12 @@ function renderModelList() {
     list.appendChild(li);
   }
   list.classList.toggle("hidden", shown.length === 0);
+
+  // 可选的思考等级跟着模型变
+  const { type } = settings.providers.find((x) => x.id === $("set-provider").value);
+  $("thinking-hint").textContent = fillThinking($("set-thinking"), thinkingDraft, type, current)
+    ? "等级越高回答越仔细，但更慢、费用更高。选「自动」时按软件或模型的默认方式处理。输入框旁也能随时切换。"
+    : "这个模型没有思考等级可选。";
 }
 
 function readProviderForm() {
@@ -958,6 +988,7 @@ function fmtAcc(acc) {
 
 function openSettings() {
   renderAccount();
+  thinkingDraft = settings.thinking;
   fillProviderForm(settings.provider, true);
   $("set-lang").value = settings.targetLang;
   $("set-auto").value = settings.autoAction;
@@ -983,6 +1014,7 @@ async function saveSettingsForm() {
   const before = { ...settings.shortcuts };
   settings = await api.saveSettings({
     ...readProviderForm(),
+    thinking: thinkingDraft,
     targetLang: $("set-lang").value,
     autoAction: $("set-auto").value,
     popupOnCopy: $("set-popup").checked,
