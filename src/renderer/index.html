@@ -65,7 +65,7 @@
         <div id="empty-tip" class="welcome">
           <div class="welcome-logo">AI</div>
           <h3>复制即可翻译、总结</h3>
-          <p class="muted">在任何软件里选中文字按 <kbd>Ctrl + C</kbd>，内容会自动出现在下方，点「翻译」「总结」或「解释」即可。也可以直接在输入框里提问。</p>
+          <p class="muted">在任何软件里选中文字按 <kbd>Ctrl + C</kbd>，内容会自动出现在下方，点「翻译」「总结」或「解释」即可。截图或图片点一下侧边栏再按 <kbd>Ctrl + V</kbd>，会先识别出里面的文字。也可以直接在输入框里提问。</p>
           <ul id="welcome-shortcuts" class="welcome-shortcuts"></ul>
         </div>
       </section>
@@ -74,11 +74,19 @@
       <section id="clip-card" class="clip-card">
         <div id="grip-source" class="resize-grip" data-target="source" role="separator" aria-orientation="horizontal" aria-label="调整复制内容框的高度" tabindex="0" title="上下拖动调整高度，双击恢复默认"></div>
         <div class="clip-head">
-          <span id="clip-label">复制任意软件里的文字，会自动出现在这里</span>
+          <span id="clip-label">复制的文字会自动出现在这里，图片请按 Ctrl + V 粘贴</span>
           <span id="watch-state" class="pill">监听中</span>
           <button id="btn-clip-clear" class="icon-btn small" title="清空"><svg><use href="#i-x"/></svg></button>
         </div>
-        <textarea id="source" placeholder="复制的文字会出现在这里，也可以直接输入或粘贴…" rows="3"></textarea>
+        <div id="image-card" class="image-card hidden">
+          <img id="image-thumb" alt="粘贴的图片" />
+          <div class="image-info">
+            <span id="image-status" role="status"></span>
+            <button id="btn-image-retry" class="link hidden">重试</button>
+          </div>
+          <button id="btn-image-clear" class="icon-btn small" title="移除图片"><svg><use href="#i-x"/></svg></button>
+        </div>
+        <textarea id="source" placeholder="复制的文字会出现在这里，也可以直接输入，或粘贴文字、图片…" rows="3"></textarea>
       </section>
 
       <div class="chips">

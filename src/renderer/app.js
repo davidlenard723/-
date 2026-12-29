@@ -1,5 +1,6 @@
 // 侧边栏界面逻辑。和系统、AI 接口的交互都通过 preload 暴露的 window.sidebar 完成。
 import { countText } from "./count.js";
+import { pastedImage, prepareImage } from "./image-input.js";
 import { renderMarkdown } from "./markdown.js";
 import { THINKING_LABELS, fitThinking, thinkingLevels } from "../shared/thinking.js";
 
@@ -7,6 +8,7 @@ const api = window.sidebar;
 const $ = (id) => document.getElementById(id);
 
 const ACTION_LABEL = { translate: "翻译", summarize: "总结", explain: "解释", chat: "提问" };
+const CLIP_LABEL = "复制的文字会自动出现在这里，图片请按 Ctrl + V 粘贴";
 const HISTORY_MAX = 20;
 const COLLAPSE_CHARS = 280; // 用户消息超过这个长度时默认折叠
 
@@ -54,6 +56,9 @@ const clipHistory = []; // 最近复制的内容（只在内存里，关闭应�
 //   { t: "user", tag, action, text, quote? } | { t: "ai", text, model, thinking, truncated, error } | { t: "divider" } | { t: "notice", text } | { t: "error", text }
 let pages = [];
 let page = null; // 当前页面；还没有任何消息时为 null
+// 粘贴的图片：{ id, status: "reading" | "done" | "failed", blob, parts, toQuote, next }，没有图片时为 null。
+// 识别出的文字放进复制内容框，之后和普通文字一样处理；next 是识别完成后要接着做的事。
+let image = null;
 let quote = ""; // 输入框上方正在引用的内容，随下一次提问一起发送
 
 // 每个请求 id 对应的结果卡片和已收到的文字
@@ -173,7 +178,11 @@ function renderWelcomeShortcuts() {
 function bindEvents() {
   document.querySelectorAll("[data-action]").forEach((btn) =>
     // 正在引用某条消息时，按钮处理的是引用的内容
-    btn.addEventListener("click", () => runAction(btn.dataset.action, quote)),
+    btn.addEventListener("click", () => {
+      const { action } = btn.dataset;
+      if (!quote && waitForImage(ACTION_LABEL[action], () => runAction(action, quote))) return;
+      runAction(action, quote);
+    }),
   );
 
   $("btn-send").addEventListener("click", sendFollowup);
@@ -193,8 +202,26 @@ function bindEvents() {
     $("followup").focus();
   });
   $("btn-clip-clear").addEventListener("click", () => {
+    clearImage();
     $("source").value = "";
-    $("clip-label").textContent = "复制任意软件里的文字，会自动出现在这里";
+    $("clip-label").textContent = CLIP_LABEL;
+  });
+  $("btn-image-clear").addEventListener("click", clearImage);
+  $("btn-image-retry").addEventListener("click", recognizeImage);
+  // 在主界面的任何位置粘贴图片都可以；粘贴文字仍按原来的方式处理
+  document.addEventListener("paste", (e) => {
+    if ($("view-main").classList.contains("hidden")) return;
+    const file = pastedImage(e.clipboardData);
+    if (!file) return;
+    e.preventDefault();
+    // 在输入框里粘贴，说明想针对图片提问：识别出的文字同时作为引用
+    addImage(file, { toQuote: document.activeElement === $("followup") });
+  });
+  api.onRecognizeDelta(({ id, text }) => {
+    if (image?.id !== id || image.status !== "reading") return;
+    const box = $("source");
+    box.value += text;
+    box.scrollTop = box.scrollHeight;
   });
 
   $("btn-history").addEventListener("click", (e) => {
@@ -296,6 +323,7 @@ function bindEvents() {
   $("btn-logout").addEventListener("click", async () => {
     await api.logout();
     account = null;
+    clearImage();
     clearOutput();
     pages = [];
     renderPageList();
@@ -338,9 +366,13 @@ function bindEvents() {
     showView("main");
     $("followup").focus();
   });
-  api.onShortcutAction(({ action, text }) => {
+  api.onShortcutAction(({ action, text, image: bytes }) => {
     if (loginEnabled && !account) return;
     showView("main");
+    if (!text && bytes) {
+      addImage(new Blob([bytes]), { next: { label: ACTION_LABEL[action], run: () => runAction(action) } });
+      return;
+    }
     if (!text) {
       flash($("clip-card"));
       $("clip-label").textContent = "剪贴板里没有文字，先复制一段再按快捷键";
@@ -354,10 +386,108 @@ function bindEvents() {
 // ---------- 剪贴板 ----------
 
 function setClip(text, at, prefix = "最新复制") {
+  clearImage();
+  fillSource(text, at, prefix);
+}
+
+function fillSource(text, at, prefix) {
   $("source").value = text;
   const { words, chars } = countText(text);
   $("clip-label").textContent = `${prefix} · ${formatTime(at)} · ${words} 字 · ${chars} 字符`;
   flash($("clip-card"));
+}
+
+// ---------- 图片 ----------
+
+async function addImage(blob, { toQuote = false, next = null } = {}) {
+  clearImage();
+  const img = { id: crypto.randomUUID(), status: "reading", blob, parts: null, toQuote, next };
+  image = img;
+  $("source").value = "";
+  $("clip-label").textContent = `图片 · ${formatTime(Date.now())}`;
+  $("image-thumb").removeAttribute("src");
+  flash($("clip-card"));
+  renderImage();
+  try {
+    const { thumb, parts } = await prepareImage(blob);
+    if (image !== img) return;
+    img.parts = parts;
+    $("image-thumb").src = thumb;
+  } catch {
+    if (image === img) failImage("这张图片打不开，可能是格式不支持。请截图后再粘贴。", false);
+    return;
+  }
+  await recognizeImage();
+}
+
+async function recognizeImage() {
+  const img = image;
+  if (!img?.parts) return;
+  img.id = crypto.randomUUID(); // 重试时换一个编号，避免混入上一次还没到的文字
+  img.status = "reading";
+  $("source").value = "";
+  renderImage();
+  const r = await api.recognize(img.id, img.parts);
+  if (image !== img) return; // 识别期间换了图片或复制了新内容
+  if (!r.ok) {
+    failImage(r.message);
+    return;
+  }
+  img.status = "done";
+  fillSource(r.text, Date.now(), "图片文字");
+  if (img.toQuote) setQuote(r.text);
+  renderImage(r.truncated ? "文字太多，只识别出前面的部分" : "已识别出文字，可以先修改，再翻译或总结");
+  const { next } = img;
+  img.next = null;
+  next?.run();
+}
+
+function failImage(message, canRetry = true) {
+  image.status = "failed";
+  image.next = null;
+  $("source").value = "";
+  renderImage(message, canRetry);
+}
+
+/** 图片还没识别好时，先记下要做的事，识别完成后自动继续。返回 true 表示需要等。 */
+function waitForImage(label, run) {
+  if (!image || image.status === "done") return false;
+  if (image.status === "failed") {
+    // 识别失败后用户自己输入了文字：直接处理输入的文字
+    if ($("source").value.trim() || !image.parts) return false;
+    image.next = { label, run };
+    recognizeImage();
+    return true;
+  }
+  image.next = { label, run };
+  renderImage();
+  return true;
+}
+
+function renderImage(message = "", canRetry = false) {
+  const { status, next } = image ?? {};
+  const stick = isNearBottom();
+  const card = $("image-card");
+  card.classList.toggle("hidden", !image);
+  card.classList.toggle("reading", status === "reading");
+  card.classList.toggle("failed", status === "failed");
+  $("source").readOnly = status === "reading"; // 文字还在陆续写入，先不让改
+  $("btn-image-retry").classList.toggle("hidden", !canRetry);
+  $("image-status").textContent = message || (next ? `正在识别文字，完成后自动${next.label}…` : "正在识别图片里的文字…");
+  fitBoxes();
+  if (stick) scrollToBottom(true);
+}
+
+/** 移除图片；已经识别出的文字保留在框里。 */
+function clearImage() {
+  if (!image) return;
+  if (image.status === "reading") {
+    api.stopRecognize();
+    $("source").value = "";
+    $("clip-label").textContent = CLIP_LABEL;
+  }
+  image = null;
+  renderImage();
 }
 
 function onClipboard({ text, at }) {
@@ -421,6 +551,11 @@ async function sendFollowup() {
   const text = $("followup").value.trim();
   if (!text) {
     $("followup").focus();
+    return;
+  }
+  // 在输入框里粘贴了图片还没识别完就发送：等识别好了，带着图片里的文字一起发
+  if (!quote && image?.toQuote && image.status === "reading") {
+    waitForImage("发送", sendFollowup);
     return;
   }
   if (!settings.hasApiKey) {

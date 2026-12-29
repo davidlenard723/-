@@ -288,6 +288,14 @@ body.resizing, body.resizing * { cursor: ns-resize !important; user-select: none
 .pill.off { background: var(--border); color: var(--muted); }
 #source { display: block; min-height: 52px; background: var(--card); font-size: calc(13rem / 14); resize: none; }
 
+/* 粘贴的图片：缩略图 + 识别状态 */
+.image-card { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 6px; }
+.image-card img { width: 56px; height: 56px; object-fit: cover; object-position: top; border-radius: 8px; border: 1px solid var(--border); background: #fff; flex-shrink: 0; }
+.image-info { flex: 1; min-width: 0; font-size: calc(12.5rem / 14); line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+.image-card.reading #image-status { color: var(--accent); }
+.image-card.reading img { animation: pulse 1.2s infinite; }
+.image-card.failed #image-status { color: var(--danger); }
+
 /* 快捷操作 */
 .chips { display: flex; gap: 8px; padding: 0 12px 8px; flex-wrap: wrap; flex-shrink: 0; }
 .chip {

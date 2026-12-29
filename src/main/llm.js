@@ -132,18 +132,24 @@ function streamAnthropic({ provider, messages, effort, thinkingExtra, onText }) 
   return { abort: () => stream.abort(), done };
 }
 
-/** 把 Anthropic 格式的对话转成 OpenAI 格式（只取文字）。 */
+/** 把 Anthropic 格式的对话转成 OpenAI 格式（文字和图片）。 */
 function toOpenAIMessages(messages) {
-  const textOf = (content) =>
-    typeof content === "string"
-      ? content
-      : content
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join("");
+  const convert = (content) => {
+    if (typeof content === "string") return content;
+    const text = content
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("");
+    const images = content.filter((b) => b.type === "image");
+    if (!images.length) return text;
+    return [
+      ...images.map(({ source: s }) => ({ type: "image_url", image_url: { url: `data:${s.media_type};base64,${s.data}` } })),
+      { type: "text", text },
+    ];
+  };
   return [
     { role: "system", content: SYSTEM_PROMPT },
-    ...messages.map((m) => ({ role: m.role, content: textOf(m.content) })),
+    ...messages.map((m) => ({ role: m.role, content: convert(m.content) })),
   ];
 }
 
@@ -247,6 +253,15 @@ export async function testProvider(provider) {
   } catch (err) {
     return { ok: false, message: describeError(err) };
   }
+}
+
+/** 识别图片时的错误提示：很多模型只支持文字，收到图片会报错，这时提示换模型。 */
+export function describeImageError(err) {
+  if (err?.status === 413) return "图片太大，接口不接受。请截取小一点的范围再试。";
+  if ([400, 404, 415, 422].includes(err?.status) && /image|vision|multi-?modal|图片|图像|多模态/i.test(err?.message ?? "")) {
+    return `当前模型或接口可能不支持图片，请换一个支持图片的模型（例如 Claude）再点「重试」。接口返回：${err.message.slice(0, 200)}`;
+  }
+  return describeError(err);
 }
 
 /** 把 SDK 抛出的错误转成用户能看懂的中文提示（两个 SDK 都适用）。 */

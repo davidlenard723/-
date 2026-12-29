@@ -22,6 +22,11 @@ contextBridge.exposeInMainWorld("sidebar", {
   reset: () => ipcRenderer.invoke("ai:reset"),
   restore: (turns) => ipcRenderer.invoke("ai:restore", turns),
 
+  // 识别图片里的文字。parts 是整理好的图片（长截图会分成几段）
+  recognize: (id, parts) => ipcRenderer.invoke("ocr:start", { id, parts }),
+  stopRecognize: () => ipcRenderer.invoke("ocr:stop"),
+  onRecognizeDelta: (cb) => on("ocr:delta", cb),
+
   listPages: () => ipcRenderer.invoke("history:list"),
   savePage: (page) => ipcRenderer.invoke("history:save", page),
   deletePage: (id) => ipcRenderer.invoke("history:delete", id),

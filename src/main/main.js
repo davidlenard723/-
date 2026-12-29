@@ -4,12 +4,12 @@ import { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, native
 import path from "node:path";
 import { ClipboardWatcher } from "./clipboard-watcher.js";
 import { getPublicSettings, getActiveProvider, saveSettings, saveModelList, getSavedKey, getAccount, setAccount, LANGUAGES, DEFAULT_SHORTCUTS, FONT_SIZE_MIN, FONT_SIZE_MAX } from "./settings-store.js";
-import { startStream, testProvider, listModels, describeError } from "./llm.js";
+import { startStream, testProvider, listModels, describeError, describeImageError } from "./llm.js";
 import { googleConfig, signInWithGoogle, cancelSignIn } from "./google-auth.js";
 import { log, logDir } from "./logger.js";
 import { markStarting, startHeartbeat, handleExistingInstance } from "./instance-guard.js";
 import { runAsLauncher, reportToLauncher, launchLevel, LEVELS } from "./supervisor.js";
-import { translatePrompt, summarizePrompt, explainPrompt, quotePrompt, clip, MAX_INPUT_CHARS } from "./prompts.js";
+import { translatePrompt, summarizePrompt, explainPrompt, quotePrompt, ocrContent, parseOcr, clip, MAX_INPUT_CHARS } from "./prompts.js";
 import { THINKING_LABELS } from "../shared/thinking.js";
 import { loadPages, savePage, deletePage, clearPages } from "./history-store.js";
 
@@ -177,8 +177,22 @@ const SHORTCUT_HANDLERS = {
 
 async function runOnClipboard(action) {
   const text = (await clipboard.readText()).trim();
+  const image = text ? null : await readClipboardImage();
   showWindow();
-  send("ui:shortcut-action", { action, text });
+  send("ui:shortcut-action", { action, text, image });
+}
+
+/** 剪贴板里的图片（比如刚截的图），没有就返回 null */
+async function readClipboardImage() {
+  try {
+    for (const item of await clipboard.read()) {
+      const type = item.types.find((t) => IMAGE_TYPES.includes(t));
+      if (type) return new Uint8Array(await (await item.getType(type)).arrayBuffer());
+    }
+  } catch (err) {
+    log("[警告] 读取剪贴板图片失败", err);
+  }
+  return null;
 }
 
 /** 按设置重新注册所有全局快捷键，返回每个快捷键的状态：ok / off / conflict / invalid */
@@ -303,6 +317,47 @@ function buildUserContent(action, text, targetLang, quote) {
   return { content: make(c.text, targetLang), clipped: c.clipped };
 }
 
+/** 服务商还没配置好时返回提示，配置好了返回空字符串 */
+function providerProblem(provider) {
+  if (!provider.apiKey) return `还没有填写「${provider.name}」的 API key，请先在设置里填写。`;
+  if (!provider.model || (!provider.official && !provider.baseURL)) return "接口地址或模型名称还没填写，请先在设置里补全。";
+  return "";
+}
+
+// ---------- 识别图片文字 ----------
+
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+/** 正在进行的识别；和对话互不影响，不进入对话历史 */
+let ocrActive = null;
+
+async function recognize(id, parts) {
+  ocrActive?.abort();
+  ocrActive = null;
+  if (needsLogin()) return { ok: false, message: "请先登录。" };
+  const valid = Array.isArray(parts) && parts.length && parts.every((p) => IMAGE_TYPES.includes(p?.mediaType) && typeof p.data === "string");
+  if (!valid) return { ok: false, message: "这张图片无法识别。" };
+  const provider = getActiveProvider();
+  const problem = providerProblem(provider);
+  if (problem) return { ok: false, message: problem };
+
+  const task = startStream({
+    provider,
+    messages: [{ role: "user", content: ocrContent(parts) }],
+    effort: "low",
+    onText: (text) => send("ocr:delta", { id, text }),
+  });
+  ocrActive = task;
+  try {
+    const result = await task.done;
+    const { text, problem: empty } = parseOcr(result.text);
+    return empty ? { ok: false, message: empty } : { ok: true, text, truncated: result.truncated };
+  } catch (err) {
+    return { ok: false, message: describeImageError(err) };
+  } finally {
+    if (ocrActive === task) ocrActive = null;
+  }
+}
+
 async function runTask(id, action, text, quote) {
   // 排队期间又来了更新的请求，这个就不用再发了
   if (id !== seq) {
@@ -314,12 +369,9 @@ async function runTask(id, action, text, quote) {
     return;
   }
   const provider = getActiveProvider();
-  if (!provider.apiKey) {
-    send("ai:error", { id, message: `还没有填写「${provider.name}」的 API key，请先在设置里填写。`, needKey: true });
-    return;
-  }
-  if (!provider.model || (!provider.official && !provider.baseURL)) {
-    send("ai:error", { id, message: "接口地址或模型名称还没填写，请先在设置里补全。", needKey: true });
+  const problem = providerProblem(provider);
+  if (problem) {
+    send("ai:error", { id, message: problem, needKey: true });
     return;
   }
   const settings = getPublicSettings();
@@ -414,6 +466,7 @@ function registerIpc() {
   ipcMain.handle("auth:logout", () => {
     setAccount(null);
     active?.abort();
+    ocrActive?.abort();
     conversation = [];
     return { ok: true };
   });
@@ -429,6 +482,9 @@ function registerIpc() {
   ipcMain.handle("ai:stop", () => {
     active?.abort();
   });
+
+  ipcMain.handle("ocr:start", (_e, { id, parts }) => recognize(id, parts));
+  ipcMain.handle("ocr:stop", () => ocrActive?.abort());
 
   // 打开历史页面后接着追问：用页面里最后一个任务的问答重建对话上下文（只有文字，不含思考块）
   ipcMain.handle("ai:restore", (_e, turns) => {
