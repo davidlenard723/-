@@ -17,9 +17,20 @@ contextBridge.exposeInMainWorld("sidebar", {
   cancelLogin: () => ipcRenderer.invoke("auth:cancel"),
   logout: () => ipcRenderer.invoke("auth:logout"),
 
-  ask: (action, text) => ipcRenderer.invoke("ai:ask", { action, text }),
+  ask: (action, text, quote) => ipcRenderer.invoke("ai:ask", { action, text, quote }),
   stop: () => ipcRenderer.invoke("ai:stop"),
   reset: () => ipcRenderer.invoke("ai:reset"),
+  restore: (turns) => ipcRenderer.invoke("ai:restore", turns),
+
+  // 识别图片里的文字。parts 是整理好的图片（长截图会分成几段）
+  recognize: (id, parts) => ipcRenderer.invoke("ocr:start", { id, parts }),
+  stopRecognize: () => ipcRenderer.invoke("ocr:stop"),
+  onRecognizeDelta: (cb) => on("ocr:delta", cb),
+
+  listPages: () => ipcRenderer.invoke("history:list"),
+  savePage: (page) => ipcRenderer.invoke("history:save", page),
+  deletePage: (id) => ipcRenderer.invoke("history:delete", id),
+  clearPages: () => ipcRenderer.invoke("history:clear"),
 
   copy: (text) => ipcRenderer.invoke("clipboard:write", text),
   setWatching: (on) => ipcRenderer.invoke("clipboard:set-watching", on),
@@ -37,4 +48,5 @@ contextBridge.exposeInMainWorld("sidebar", {
   onOpenSettings: (cb) => on("ui:open-settings", cb),
   onQuickAsk: (cb) => on("ui:quick-ask", cb),
   onShortcutAction: (cb) => on("ui:shortcut-action", cb),
+  onFontStep: (cb) => on("ui:font-step", cb),
 });
